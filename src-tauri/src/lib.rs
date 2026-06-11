@@ -39,6 +39,7 @@ pub fn run() {
         .expect("核心初始化失败");
     // M1 起：在 start_workers 之前注册 ingest 等 handler
     core.start_workers(2);
+    tracing::info!("job worker 已启动（M0 无注册 handler，残留任务将以「未注册类型」失败——M1 起注册 ingest）");
 
     tauri::Builder::default()
         .manage(AppState { core })
