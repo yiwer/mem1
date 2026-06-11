@@ -81,7 +81,7 @@ export default function DocDetailPage() {
       try {
         await api.setUserTags(id, (v.tags as string[] | undefined) ?? []);
       } catch (e) {
-        throw new Error(`标签保存失败（元数据已保存）: ${String(e)}`);
+        throw new Error(`标签保存失败（元数据已保存）: ${String(e)}`, { cause: e });
       }
     },
     onSuccess: () => {
