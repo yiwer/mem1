@@ -1,7 +1,8 @@
 use mem1_core::app::{AppCore, InitOptions};
+use mem1_core::ingest::pipeline;
 use mem1_core::paths::DataDir;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Emitter, State};
 
 struct AppState {
     core: Arc<AppCore>,
@@ -37,13 +38,25 @@ fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
 pub fn run() {
     let (core, log_guard) = AppCore::init(DataDir::default_root(), InitOptions::default())
         .expect("核心初始化失败");
-    // M1 起：在 start_workers 之前注册 ingest 等 handler
-    core.start_workers(2);
-    tracing::info!("job worker 已启动（M0 无注册 handler，残留任务将以「未注册类型」失败——M1 起注册 ingest）");
+    mem1_core::ingest::tokenize::warm_up(); // jieba 词典后台预热
 
     tauri::Builder::default()
-        .manage(AppState { core })
-        .manage(log_guard) // WorkerGuard 持有至进程结束，保证日志落盘
+        .plugin(tauri_plugin_dialog::init()) // Task 11 用到的文件选择
+        .manage(AppState { core: core.clone() })
+        .manage(log_guard)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            {
+                let mut jobs = core.jobs.lock().unwrap();
+                jobs.register("ingest", pipeline::ingest_handler(core.data.clone()));
+                jobs.set_observer(Arc::new(move |e| {
+                    let _ = handle.emit("jobs:changed", e);
+                }));
+            }
+            core.start_workers(2);
+            tracing::info!("job worker 已启动（ingest handler 已注册）");
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![app_status, open_data_dir])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

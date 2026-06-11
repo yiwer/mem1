@@ -99,6 +99,32 @@ fn panicking_handler_fails_job_and_pool_survives() {
     runner.shutdown();
 }
 
+#[test]
+fn observer_receives_started_and_finished_events() {
+    use mem1_core::jobs::runner::JobEvent;
+    use std::sync::Mutex;
+
+    let (_d, db) = open_db();
+    let events: Arc<Mutex<Vec<JobEvent>>> = Arc::new(Mutex::new(vec![]));
+    let sink = events.clone();
+
+    let mut runner = JobRunner::new(db.clone(), Duration::from_millis(5));
+    let h: Handler = Arc::new(|_ctx, _job| Ok(()));
+    runner.register("demo", h);
+    runner.set_observer(Arc::new(move |e| sink.lock().unwrap().push(e.clone())));
+
+    let id = jobs::enqueue(&db, "demo", &serde_json::json!({})).unwrap();
+    runner.start(1);
+    wait_until(|| jobs::get(&db, id).unwrap().status == "succeeded", "应成功");
+    runner.shutdown();
+
+    let evs = events.lock().unwrap();
+    assert!(evs.iter().any(|e| matches!(e, JobEvent::Started { id: i, .. } if *i == id)));
+    assert!(evs.iter().any(
+        |e| matches!(e, JobEvent::Finished { id: i, status, .. } if *i == id && status == "succeeded")
+    ));
+}
+
 /// M0 出口验收：模拟崩溃残留的 running 任务，重启恢复后被续跑。
 #[test]
 fn crashed_running_job_resumes_after_recover() {
