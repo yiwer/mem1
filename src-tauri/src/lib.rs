@@ -1,3 +1,5 @@
+mod commands;
+
 use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::ingest::pipeline;
 use mem1_core::paths::DataDir;
@@ -57,7 +59,19 @@ pub fn run() {
             tracing::info!("job worker 已启动（ingest handler 已注册）");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_status, open_data_dir])
+        .invoke_handler(tauri::generate_handler![
+            app_status,
+            open_data_dir,
+            commands::upload_files,
+            commands::list_documents,
+            commands::get_document,
+            commands::set_document_meta,
+            commands::set_user_tags,
+            commands::list_all_tags,
+            commands::search_fts,
+            commands::list_ingest_jobs,
+            commands::retry_ingest
+        ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
 }
