@@ -33,6 +33,10 @@ pub struct NewUpload {
 }
 
 /// 时间线的三个排序/过滤维度（FR-103）。
+///
+/// **口径说明**：`content_date` 是日历日——过滤与排序均走 ISO 字符串
+/// （零填充 ISO 字典序 == 日期序，刻意无时区折算；评审记录 M1-1）。
+/// `Uploaded`/`FileCreated` 是 Unix 毫秒列，走数值比较。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DateDim {
@@ -42,13 +46,13 @@ pub enum DateDim {
 }
 
 impl DateDim {
-    /// 统一折算为 Unix 毫秒的 SQL 表达式（content_date 为 ISO 日期串，
-    /// 经 strftime 转秒再乘 1000；无值为 NULL）。
-    fn ms_expr(self) -> &'static str {
+    /// 排序表达式：数值维度用 ms 列；ContentDate 直接用 ISO 字符串列
+    /// （字典序即日期序，免时区折算）。
+    pub(crate) fn order_expr(self) -> &'static str {
         match self {
             DateDim::Uploaded => "d.uploaded_at",
             DateDim::FileCreated => "d.file_created_at",
-            DateDim::ContentDate => "(CAST(strftime('%s', d.content_date) AS INTEGER) * 1000)",
+            DateDim::ContentDate => "d.content_date",
         }
     }
 }
@@ -60,6 +64,9 @@ pub struct DocFilters {
     pub tag_id: Option<i64>,
     pub date_from_ms: Option<i64>,
     pub date_to_ms: Option<i64>,
+    /// 仅 ContentDate 维度使用：日历日 ISO 串（含边界）
+    pub date_from_iso: Option<String>,
+    pub date_to_iso: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,7 +171,7 @@ pub fn list(
 ) -> Result<(Vec<DocListItem>, i64)> {
     let f = filters.clone();
     db.read(move |c| {
-        let ms = dim.ms_expr();
+        let order = dim.order_expr();
         let mut wheres = vec!["1=1".to_string()];
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
         if !f.sources.is_empty() {
@@ -182,13 +189,30 @@ pub fn list(
             );
             params.push(Box::new(tag));
         }
-        if let Some(from) = f.date_from_ms {
-            wheres.push(format!("{ms} >= ?"));
-            params.push(Box::new(from));
-        }
-        if let Some(to) = f.date_to_ms {
-            wheres.push(format!("{ms} <= ?"));
-            params.push(Box::new(to));
+        // ContentDate 维度：ISO 字符串比较（字典序即日期序，无时区折算）。
+        // 其他维度：Unix ms 数值比较。
+        match dim {
+            DateDim::ContentDate => {
+                if let Some(from) = &f.date_from_iso {
+                    wheres.push("d.content_date >= ?".into());
+                    params.push(Box::new(from.clone()));
+                }
+                if let Some(to) = &f.date_to_iso {
+                    wheres.push("d.content_date <= ?".into());
+                    params.push(Box::new(to.clone()));
+                }
+            }
+            _ => {
+                let col = dim.order_expr();
+                if let Some(from) = f.date_from_ms {
+                    wheres.push(format!("{col} >= ?"));
+                    params.push(Box::new(from));
+                }
+                if let Some(to) = f.date_to_ms {
+                    wheres.push(format!("{col} <= ?"));
+                    params.push(Box::new(to));
+                }
+            }
         }
         let where_sql = wheres.join(" AND ");
 
@@ -201,11 +225,11 @@ pub fn list(
         let sql = format!(
             "SELECT d.id, d.title, d.source, d.status, d.file_ext, d.uploaded_at,
                     d.file_created_at, d.content_date,
-                    COALESCE((SELECT group_concat(t.name) FROM doc_tags dt
+                    COALESCE((SELECT group_concat(DISTINCT t.name) FROM doc_tags dt
                               JOIN tags t ON t.id = dt.tag_id
                               WHERE dt.doc_id = d.id AND dt.status='confirmed'), '')
              FROM documents d WHERE {where_sql}
-             ORDER BY {ms} DESC NULLS LAST, d.id DESC
+             ORDER BY {order} DESC NULLS LAST, d.id DESC
              LIMIT ? OFFSET ?"
         );
         params.push(Box::new(page_size as i64));

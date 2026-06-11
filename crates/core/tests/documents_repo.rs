@@ -126,3 +126,49 @@ fn set_meta_updates_fields_but_never_text_or_chunks() {
     let doc = documents::get(&db, id).unwrap();
     assert!(doc.content_date.is_none() && doc.note.is_none());
 }
+
+#[test]
+fn content_date_dim_filters_by_calendar_day_string() {
+    let (_d, db) = open_db();
+    let a = upload(&db, "六月一日", "h1", 1_000);
+    let b = upload(&db, "五月卅一", "h2", 1_000);
+    documents::set_meta(&db, a, "六月一日", Some("2026-06-01"), None).unwrap();
+    documents::set_meta(&db, b, "五月卅一", Some("2026-05-31"), None).unwrap();
+
+    // 日历日过滤：from=2026-06-01 应恰好包含当日文档（无时区偏移）
+    let f = DocFilters {
+        date_from_iso: Some("2026-06-01".into()),
+        ..Default::default()
+    };
+    let (items, total) = documents::list(&db, DateDim::ContentDate, &f, 1, 10).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(items[0].id, a);
+
+    // 区间含两端
+    let f = DocFilters {
+        date_from_iso: Some("2026-05-31".into()),
+        date_to_iso: Some("2026-06-01".into()),
+        ..Default::default()
+    };
+    let (_, total) = documents::list(&db, DateDim::ContentDate, &f, 1, 10).unwrap();
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn list_tags_dedup_across_tracks() {
+    let (_d, db) = open_db();
+    let id = upload(&db, "带标签", "h1", 1_000);
+    db.write(move |c| {
+        c.execute("INSERT INTO tags(name, created_at) VALUES ('rust', 0)", [])?;
+        c.execute(
+            "INSERT INTO doc_tags(doc_id, tag_id, origin, status, created_at)
+             VALUES (?1, 1, 'user', 'confirmed', 0), (?1, 1, 'ai', 'confirmed', 0)",
+            [id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let (items, _) =
+        documents::list(&db, DateDim::Uploaded, &DocFilters::default(), 1, 10).unwrap();
+    assert_eq!(items[0].tags, vec!["rust".to_string()], "双轨同名标签应去重");
+}
