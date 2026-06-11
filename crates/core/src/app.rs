@@ -18,6 +18,9 @@ pub struct AppCore {
     pub db: Db,
     pub settings: Mutex<Settings>,
     pub secrets: Arc<dyn SecretStore>,
+    /// worker 停机依赖 JobRunner 的 Drop（最后一个 Arc<AppCore> 释放时触发）。
+    /// Tauri 正常退出可能直接 process::exit 跳过析构——M0 可接受：任务级写入
+    /// 各自落库，在跑任务由下次启动的 recover_running 续跑。
     pub jobs: Mutex<JobRunner>,
 }
 
