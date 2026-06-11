@@ -19,8 +19,16 @@ pub fn store(data: &DataDir, src: &Path) -> Result<StoredFile> {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let rel_path = format!("attachments/{}/{}.{}", &hash[..2], hash, ext);
+    // 无扩展名时不能以 "." 结尾——Windows 会静默剥掉尾点，导致库内
+    // 记录的 rel_path 与磁盘实际文件名不一致（评审发现的潜伏缺陷）。
+    let rel_path = if ext.is_empty() {
+        format!("attachments/{}/{}", &hash[..2], hash)
+    } else {
+        format!("attachments/{}/{}.{}", &hash[..2], hash, ext)
+    };
     let dest = data.root().join(&rel_path);
+    // exists→write 存在 TOCTOU 窗口：并发同内容上传可能双写同一路径。
+    // 内容寻址下两次写入字节一致，覆盖无害——这是有意接受的竞态。
     if !dest.exists() {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
@@ -60,5 +68,17 @@ mod tests {
         let s2 = store(&data, &src2).unwrap();
         assert_eq!(s1.hash, s2.hash);
         assert_eq!(s1.rel_path, s2.rel_path);
+    }
+
+    #[test]
+    fn store_without_extension_has_no_trailing_dot() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::init(dir.path().join("data")).unwrap();
+        let src = dir.path().join("noext");
+        std::fs::write(&src, "无扩展名内容").unwrap();
+
+        let s = store(&data, &src).unwrap();
+        assert!(!s.rel_path.ends_with('.'), "路径不得以尾点结束: {}", s.rel_path);
+        assert!(data.root().join(&s.rel_path).is_file(), "记录路径必须与磁盘一致");
     }
 }
