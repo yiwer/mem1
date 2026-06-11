@@ -79,6 +79,26 @@ fn docx_extracts_paragraph_text_with_blank_line_separator() {
 }
 
 #[test]
+fn docx_xml_entities_are_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("ent.docx");
+    build_docx(
+        &p,
+        &[
+            "AT&amp;T 收购案",
+            "条件：a &lt; b 且 c &gt; d",
+            "引号 &quot;原文&quot; 与撇号 &apos;s",
+            "数字引用：&#20013;&#x6587;",
+        ],
+    );
+    let d = parse_file(&p, "docx").unwrap();
+    assert!(d.text.contains("AT&T 收购案"), "{}", d.text);
+    assert!(d.text.contains("a < b 且 c > d"), "{}", d.text);
+    assert!(d.text.contains("引号 \"原文\" 与撇号 's"), "{}", d.text);
+    assert!(d.text.contains("数字引用：中文"), "{}", d.text);
+}
+
+#[test]
 fn docx_garbage_is_clear_error() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("bad.docx");
@@ -103,3 +123,4 @@ fn pdf_garbage_is_clear_error_not_panic() {
     std::fs::write(&p, b"%PDF-1.4 then total garbage").unwrap();
     assert!(parse_file(&p, "pdf").is_err());
 }
+

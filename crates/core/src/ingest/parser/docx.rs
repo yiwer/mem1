@@ -1,5 +1,6 @@
 use super::ParsedDoc;
 use anyhow::{Context as _, Result};
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use std::io::Read;
 use std::path::Path;
@@ -24,6 +25,22 @@ pub fn parse(path: &Path) -> Result<ParsedDoc> {
             Ok(Event::Text(t)) => {
                 if let Ok(s) = t.decode() {
                     out.push_str(&s);
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                // Try numeric character reference first (&#20013; or &#x6587;)
+                if let Ok(Some(ch)) = r.resolve_char_ref() {
+                    out.push(ch);
+                } else if let Ok(name) = r.decode() {
+                    // Try the five predefined XML entities: amp lt gt quot apos
+                    if let Some(resolved) = resolve_predefined_entity(&name) {
+                        out.push_str(resolved);
+                    } else {
+                        // Unknown entity: preserve as-is so no content is lost
+                        out.push('&');
+                        out.push_str(&name);
+                        out.push(';');
+                    }
                 }
             }
             Ok(Event::End(e)) if e.local_name().as_ref() == b"p" => out.push_str("\n\n"),
