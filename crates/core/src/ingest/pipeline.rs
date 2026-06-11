@@ -55,7 +55,9 @@ fn upload_one(db: &Db, data: &DataDir, src: &Path) -> Result<UploadResult> {
         .file_stem()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| file_name.clone());
-    let doc_id = documents::insert_upload(
+    // 保留 hash 供并发竞态分支使用（insert_upload 会 move NewUpload）
+    let hash_clone = stored.hash.clone();
+    let doc_id = match documents::insert_upload(
         db,
         documents::NewUpload {
             title,
@@ -66,13 +68,41 @@ fn upload_one(db: &Db, data: &DataDir, src: &Path) -> Result<UploadResult> {
             file_created_at: stored.file_created_at,
             uploaded_at: jobs::now_ms(),
         },
-    )?;
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            // 并发同内容上传的窄竞态：UNIQUE(content_hash) 让后到者失败——转判重
+            if let Some(existing) = documents::find_by_hash(db, &hash_clone)? {
+                return Ok(UploadResult::Duplicate { existing_doc_id: existing });
+            }
+            return Err(e);
+        }
+    };
     jobs::enqueue(db, "ingest", &serde_json::json!({ "doc_id": doc_id }))?;
     Ok(UploadResult::Queued { doc_id })
 }
 
+/// 该文档是否已有未终态的 ingest job（防双重入队——retry 按钮与自动重试并存场景）。
+fn has_active_ingest_job(db: &Db, doc_id: i64) -> Result<bool> {
+    db.read(move |c| {
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM jobs
+             WHERE kind='ingest' AND status IN ('queued','running')
+               AND json_extract(payload, '$.doc_id') = ?1",
+            [doc_id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    })
+}
+
 /// 手动重试（M1 = 全量重跑；按阶段重试待 M2 非致命阶段出现后实装）。
+/// upload_one 创建新文档时必然无旧 job，无需活跃 job 守卫，仅 retry 需要。
 pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
+    if has_active_ingest_job(db, doc_id)? {
+        // 已在排队/执行中，重复触发是 no-op（防状态抖动与重复全量摄取）
+        return Ok(());
+    }
     set_status(db, doc_id, "queued")?;
     jobs::enqueue(db, "ingest", &serde_json::json!({ "doc_id": doc_id }))?;
     Ok(())
@@ -92,6 +122,11 @@ pub fn ingest_handler(data: DataDir) -> Handler {
 
 fn run_ingest(db: &Db, data: &DataDir, doc_id: i64) -> Result<()> {
     set_status(db, doc_id, "processing")?;
+    // 重跑前清空 stages：防止重试失败时残留旧的 ok 阶段误导 UI
+    db.write(move |c| {
+        c.execute("UPDATE documents SET stages='{}' WHERE id=?1", [doc_id])?;
+        Ok(())
+    })?;
 
     // —— parse ——
     let text = match stage_parse(db, data, doc_id) {
@@ -209,10 +244,42 @@ fn set_stage(db: &Db, doc_id: i64, stage: &str, value: &str) -> Result<()> {
 }
 
 /// 致命阶段失败：记录阶段错误 + 文档置 failed，向 job 框架返回 Err（触发退避重试）。
+/// 错误信息按**字符数**截断而非字节数：String::truncate(n) 要求 n 落在 char 边界，
+/// 中文/日文等多字节路径下字节 500 几乎必然落在字符中间 → panic → set_status(failed)
+/// 永远不执行 → 文档卡死 processing。chars().take(300) 不可能 panic。
 fn fail_stage(db: &Db, doc_id: i64, stage: &str, e: anyhow::Error) -> Result<()> {
-    let mut msg = format!("{e:#}");
-    msg.truncate(500);
+    let msg: String = format!("{e:#}").chars().take(300).collect();
     set_stage(db, doc_id, stage, &format!("failed: {msg}"))?;
     set_status(db, doc_id, "failed")?;
     Err(e.context(format!("摄取阶段 {stage} 失败 (doc {doc_id})")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+
+    #[test]
+    fn fail_stage_handles_long_chinese_error_without_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("k.db")).unwrap();
+        let doc_id = db
+            .write(|c| {
+                c.execute(
+                    "INSERT INTO documents(source, title, uploaded_at, created_at, updated_at)
+                     VALUES ('upload', 'x', 0, 0, 0)",
+                    [],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap();
+        // 远超 500 字节的纯中文错误——旧实现 truncate(500) 必 panic
+        let e = anyhow::anyhow!("解析失败：{}", "损坏的扫描件路径段。".repeat(80));
+        let r = fail_stage(&db, doc_id, "parse", e);
+        assert!(r.is_err(), "fail_stage 应返回 Err 触发重试");
+        let doc = crate::db::documents::get(&db, doc_id).unwrap();
+        assert_eq!(doc.status, "failed", "文档必须落入 failed 而非卡死 processing");
+        let stages: serde_json::Value = serde_json::from_str(&doc.stages).unwrap();
+        assert!(stages["parse"].as_str().unwrap().starts_with("failed:"));
+    }
 }

@@ -4,6 +4,13 @@ use mem1_core::jobs::runner::JobRunner;
 use mem1_core::paths::DataDir;
 use std::time::{Duration, Instant};
 
+/// 无 worker 的裸环境：job 上传后必然停在 queued，便于竞态断言不 flake。
+struct BareEnv {
+    _dir: tempfile::TempDir,
+    data: DataDir,
+    db: Db,
+}
+
 struct Env {
     _dir: tempfile::TempDir,
     data: DataDir,
@@ -21,6 +28,13 @@ fn start_env() -> Env {
     runner.register("ingest", pipeline::ingest_handler(data.clone()));
     runner.start(2);
     Env { _dir: dir, data, db, _runner: runner }
+}
+
+fn bare_env() -> BareEnv {
+    let dir = tempfile::tempdir().unwrap();
+    let data = DataDir::init(dir.path().join("data")).unwrap();
+    let db = Db::open(&data.db_path()).unwrap();
+    BareEnv { _dir: dir, data, db }
 }
 
 fn wait_status(db: &Db, id: i64, expect: &str) {
@@ -174,5 +188,29 @@ fn reingest_replaces_chunks_idempotently() {
         })
         .unwrap();
     assert_eq!(n, 1, "重跑后 chunks 应被整体替换而非累加");
+    drop(env);
+}
+
+#[test]
+fn retry_while_job_active_is_noop() {
+    // 不启动 worker，job 必然停在 queued——消除竞态 flake
+    let env = bare_env();
+    let src = write_md(env._dir.path(), "n.md", "防抖内容。");
+    let out = pipeline::upload_files(&env.db, &env.data, &[src]);
+    let UploadResult::Queued { doc_id } = out[0].result else { panic!() };
+    // 立即 retry（首个 job 必然仍 queued）——不应产生第二个 job
+    pipeline::retry(&env.db, doc_id).unwrap();
+    let n: i64 = env
+        .db
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM jobs WHERE kind='ingest'
+                 AND json_extract(payload,'$.doc_id') = ?1",
+                [doc_id],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(n, 1, "活跃期 retry 不得追加 job");
     drop(env);
 }
