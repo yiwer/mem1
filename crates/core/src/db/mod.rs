@@ -47,7 +47,11 @@ impl Db {
             .spawn(move || {
                 // 所有 Sender 释放后 recv 返回 Err，线程自然退出
                 while let Ok(job) = write_rx.recv() {
-                    job(&mut wconn);
+                    // 闭包 panic 不得杀死写线程：catch 后该调用方收到 Err（其结果通道已随
+                    // unwind 释放），其他调用方不受影响。rusqlite 打开中的事务在 Drop 时回滚。
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job(&mut wconn)
+                    }));
                 }
             })?;
 
@@ -83,21 +87,40 @@ impl Db {
                 let _ = tx.send(f(conn));
             }))
             .map_err(|_| anyhow!("数据库写线程已退出"))?;
-        rx.recv().map_err(|_| anyhow!("数据库写线程未返回结果"))?
+        rx.recv()
+            .map_err(|_| anyhow!("数据库写操作未返回结果（闭包可能已 panic）"))?
     }
 
     pub fn read<T, F>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
-        let conn = self.readers.take();
-        let result = f(&conn);
-        self.readers.put(conn);
-        result
+        let guard = PooledConn {
+            pool: &self.readers,
+            conn: Some(self.readers.take()),
+        };
+        f(guard.conn.as_ref().expect("PooledConn 持有连接"))
+        // guard Drop 归还连接（含 panic 路径）
+    }
+}
+
+/// RAII 守卫：持有从 ReadPool 借出的连接，Drop 时无论正常还是 unwind 都归还。
+struct PooledConn<'a> {
+    pool: &'a ReadPool,
+    conn: Option<Connection>,
+}
+
+impl Drop for PooledConn<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            self.pool.put(c);
+        }
     }
 }
 
 struct ReadPool {
+    // put() 内部只做 push+notify，无 panic 源；Mutex 毒锁用 unwrap 是有意为之——
+    // 若持锁线程 panic，整个进程状态已不可信，直接 unwrap 使程序快速失败比静默继续更安全。
     inner: Mutex<Vec<Connection>>,
     cv: Condvar,
 }

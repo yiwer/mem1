@@ -18,7 +18,7 @@ fn write_then_read_roundtrip() {
 }
 
 #[test]
-fn concurrent_writes_serialize_without_busy_errors() {
+fn concurrent_writers_all_applied() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open(&dir.path().join("k.db")).unwrap();
     db.write(|c| {
@@ -72,4 +72,58 @@ fn reads_run_while_pool_cycles() {
     for h in handles {
         h.join().unwrap();
     }
+}
+
+#[test]
+fn write_closure_error_propagates_and_writer_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("k.db")).unwrap();
+    let err = db.write(|_c| Err::<(), _>(anyhow::anyhow!("业务错误")));
+    assert!(err.unwrap_err().to_string().contains("业务错误"));
+    // 写线程存活，后续写入正常
+    db.write(|c| {
+        c.execute("INSERT INTO meta(key, value) VALUES ('alive', '1')", [])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn write_closure_panic_does_not_brick_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("k.db")).unwrap();
+    let r = db.write(|_c| -> anyhow::Result<()> { panic!("boom") });
+    assert!(r.is_err(), "panic 的调用应得到 Err");
+    // 关键断言：写线程仍然存活
+    db.write(|c| {
+        c.execute("INSERT INTO meta(key, value) VALUES ('alive2', '1')", [])?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn read_closure_panic_does_not_leak_pool_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("k.db")).unwrap();
+    for _ in 0..4 {
+        // 超过池容量(3)次的 panic：若泄漏连接，第 4 次 take 就会永久阻塞
+        let db2 = db.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _: anyhow::Result<i64> = db2.read(|_c| panic!("read boom"));
+        }));
+    }
+    // 池未耗尽
+    let one: i64 = db
+        .read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(one, 1);
+}
+
+#[test]
+fn read_closure_error_propagates() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("k.db")).unwrap();
+    let err = db.read(|_c| Err::<(), _>(anyhow::anyhow!("读错误")));
+    assert!(err.unwrap_err().to_string().contains("读错误"));
 }
