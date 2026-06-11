@@ -87,6 +87,9 @@ pub fn complete(db: &Db, id: i64) -> Result<()> {
 }
 
 /// 失败处理：未达上限 → 重新排队并按退避计划延后；达上限 → failed（NFR-4）。
+///
+/// 前置条件：`attempts` 必须取自刚 `claim_next` 返回的 running 任务（即 ≥1）。
+/// 对未认领任务调用不会校验状态——会把 queued 任务改写为带 error 重排队。
 pub fn fail(db: &Db, id: i64, attempts: u32, err: &str) -> Result<()> {
     fail_with_backoff(db, id, attempts, err, backoff_ms)
 }
