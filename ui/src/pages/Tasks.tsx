@@ -64,8 +64,10 @@ export default function TasksPage() {
               api
                 .retryIngest(r.doc_id!)
                 .then(() => {
+                  // 双击无害：pipeline::retry 有活跃 job 守卫（幂等 no-op）
                   message.info("已重新入队");
                   qc.invalidateQueries({ queryKey: ["jobs"] });
+                  qc.invalidateQueries({ queryKey: ["documents"] });
                 })
                 .catch((e) => message.error(`重试失败：${String(e)}`))
             }
@@ -81,6 +83,9 @@ export default function TasksPage() {
       <Typography.Title level={4} style={{ margin: 0 }}>
         任务中心
       </Typography.Title>
+      {q.isError && (
+        <Typography.Text type="danger">加载失败：{String(q.error)}</Typography.Text>
+      )}
       <Table
         rowKey="job_id"
         size="middle"

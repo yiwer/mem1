@@ -16,10 +16,13 @@ function Highlighted({ s }: { s: Snippet }) {
   const out: ReactNode[] = [];
   let cur = 0;
   s.highlights.forEach(([a, b], i) => {
-    if (a > cur) out.push(cs.slice(cur, a).join(""));
+    // 后端区间排序去重但可能重叠（子词 token 命中同段）——钳到 cur 防字符重复渲染
+    const start = Math.max(a, cur);
+    if (start >= b) return; // 区间被完全覆盖，跳过
+    if (start > cur) out.push(cs.slice(cur, start).join(""));
     out.push(
       <mark key={i} style={{ padding: 0 }}>
-        {cs.slice(a, b).join("")}
+        {cs.slice(start, b).join("")}
       </mark>,
     );
     cur = b;
