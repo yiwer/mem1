@@ -1,0 +1,73 @@
+use crate::db::Db;
+use crate::jobs::{self, runner::JobRunner};
+use crate::logging::WorkerGuard;
+use crate::paths::DataDir;
+use crate::secrets::{KeyringStore, SecretStore};
+use crate::settings::Settings;
+use anyhow::Result;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const APP_NAME: &str = "mem1";
+const JOB_TICK: Duration = Duration::from_millis(200);
+
+/// 核心服务集（技术设计 §3）。src-tauri 与 mcp-server 各持一个 Arc<AppCore>。
+pub struct AppCore {
+    pub data: DataDir,
+    pub db: Db,
+    pub settings: Mutex<Settings>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub jobs: Mutex<JobRunner>,
+}
+
+pub struct InitOptions {
+    pub enable_logging: bool,
+    /// 测试注入 MemorySecretStore；None 则用系统凭据库
+    pub secrets: Option<Arc<dyn SecretStore>>,
+}
+
+impl Default for InitOptions {
+    fn default() -> Self {
+        Self { enable_logging: true, secrets: None }
+    }
+}
+
+impl AppCore {
+    /// 初始化顺序：目录 → 日志 → DB（含迁移）→ 设置 → 崩溃任务恢复。
+    /// 返回的 WorkerGuard 由调用方持有至进程结束。
+    pub fn init(
+        root: impl Into<PathBuf>,
+        opts: InitOptions,
+    ) -> Result<(Arc<Self>, Option<WorkerGuard>)> {
+        let data = DataDir::init(root)?;
+        let log_guard = if opts.enable_logging {
+            Some(crate::logging::init(&data.logs())?)
+        } else {
+            None
+        };
+        let db = Db::open(&data.db_path())?;
+        let settings = Settings::load(&data.settings_path())?;
+        let recovered = jobs::recover_running(&db)?;
+        if recovered > 0 {
+            tracing::info!(recovered, "已恢复崩溃残留任务");
+        }
+        let secrets: Arc<dyn SecretStore> = opts
+            .secrets
+            .unwrap_or_else(|| Arc::new(KeyringStore::new(APP_NAME)));
+        let runner = JobRunner::new(db.clone(), JOB_TICK);
+        let core = Arc::new(Self {
+            data,
+            db,
+            settings: Mutex::new(settings),
+            secrets,
+            jobs: Mutex::new(runner),
+        });
+        Ok((core, log_guard))
+    }
+
+    /// 在所有 handler 注册完成后调用（JobRunner::start 只能调用一次）。
+    pub fn start_workers(&self, workers: usize) {
+        self.jobs.lock().unwrap().start(workers);
+    }
+}
