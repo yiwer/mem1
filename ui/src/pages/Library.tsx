@@ -22,7 +22,8 @@ const DIM_OPTIONS = [
 ];
 
 function fmt(ms: number | null): string {
-  return ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "—";
+  // 显式判 null：epoch=0 虽不可达但不应显示为 "—"
+  return ms != null ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : "—";
 }
 
 export default function Library() {
@@ -55,7 +56,8 @@ export default function Library() {
     refetchInterval: (q) =>
       q.state.data?.items.some((d) => d.status === "queued" || d.status === "processing")
         ? 2000
-        : false, // 摄取进行中轮询兜底（事件桥为主）
+        : false, // 摄取进行中轮询兜底（事件桥为主）；谓词只看本页——
+    //            其他页进行中的刷新由 jobs:changed 事件桥负责
   });
   const tags = useQuery({ queryKey: ["tags"], queryFn: api.listAllTags, enabled: IN_TAURI });
 
@@ -94,6 +96,9 @@ export default function Library() {
       })
       .then((f) => (un = f));
     return () => un?.();
+    // handleOutcomes 内只捕获 message/qc（两者为 Provider 生命周期内稳定引用），
+    // 不依赖任何组件 state，故 [] 依赖安全。警告：若未来 handleOutcomes 引用
+    // state（dim/filters/page 等），必须改 useRef 模式否则拖拽回调将读到陈旧值。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
