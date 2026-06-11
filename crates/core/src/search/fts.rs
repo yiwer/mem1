@@ -1,0 +1,266 @@
+use crate::db::documents::DateDim;
+use crate::db::Db;
+use crate::ingest::tokenize;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+/// ContentDate 维度的日期过滤走 date_from_iso/date_to_iso（日历日语义，ISO 字典序
+/// 即日期序，无时区折算）；其余维度走 date_from_ms/date_to_ms（Unix ms 数值列）。
+/// 与 documents::DocFilters 分流模式对齐（评审记录 M1-1）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SearchFilters {
+    pub sources: Vec<String>,
+    pub tag_id: Option<i64>,
+    pub date_dim: DateDim,
+    pub date_from_ms: Option<i64>,
+    pub date_to_ms: Option<i64>,
+    /// 仅 ContentDate 维度使用：日历日 ISO 串（含边界）
+    pub date_from_iso: Option<String>,
+    pub date_to_iso: Option<String>,
+}
+
+impl Default for SearchFilters {
+    fn default() -> Self {
+        Self {
+            sources: vec![],
+            tag_id: None,
+            date_dim: DateDim::Uploaded,
+            date_from_ms: None,
+            date_to_ms: None,
+            date_from_iso: None,
+            date_to_iso: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Snippet {
+    pub text: String,
+    /// snippet 内的高亮区间（char 计数，半开区间）
+    pub highlights: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FtsHit {
+    pub chunk_id: i64,
+    pub score: f64,
+    pub char_start: i64,
+    pub char_end: i64,
+    pub snippet: Snippet,
+}
+
+/// 搜索结果按文档聚合（FR-303 检索页形态；设计 §7.3）。
+#[derive(Debug, Clone, Serialize)]
+pub struct DocGroup {
+    pub doc_id: i64,
+    pub title: String,
+    pub source: String,
+    pub uploaded_at: i64,
+    pub best: FtsHit,
+    pub total_hits: i64,
+    /// 本次结果是否来自 AND→OR 降级（UI 提示「已放宽匹配」）
+    pub fallback_or: bool,
+}
+
+pub fn search(db: &Db, query: &str, filters: &SearchFilters, limit: u32) -> Result<Vec<DocGroup>> {
+    let tokens = tokenize::query_tokens(query);
+    if tokens.is_empty() {
+        return Ok(vec![]);
+    }
+    let and_expr = build_match(&tokens, " AND ");
+    let mut groups = run_query(db, &and_expr, filters, limit, &tokens, false)?;
+    if groups.is_empty() && tokens.len() > 1 {
+        let or_expr = build_match(&tokens, " OR ");
+        groups = run_query(db, &or_expr, filters, limit, &tokens, true)?;
+    }
+    Ok(groups)
+}
+
+/// FTS5 MATCH 表达式：词加双引号防语法注入（双引号本身转义为两个）。
+fn build_match(tokens: &[String], joiner: &str) -> String {
+    tokens
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(joiner)
+}
+
+fn run_query(
+    db: &Db,
+    match_expr: &str,
+    f: &SearchFilters,
+    limit: u32,
+    tokens: &[String],
+    fallback_or: bool,
+) -> Result<Vec<DocGroup>> {
+    let match_expr = match_expr.to_string();
+    let f = f.clone();
+    let tokens = tokens.to_vec();
+    db.read(move |c| {
+        let mut wheres = vec!["chunks_fts MATCH ?".to_string()];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(match_expr.clone())];
+
+        if !f.sources.is_empty() {
+            let ph = vec!["?"; f.sources.len()].join(",");
+            wheres.push(format!("d.source IN ({ph})"));
+            for s in &f.sources {
+                params.push(Box::new(s.clone()));
+            }
+        }
+        if let Some(tag) = f.tag_id {
+            wheres.push(
+                "EXISTS(SELECT 1 FROM doc_tags dt WHERE dt.doc_id=d.id AND dt.tag_id=? \
+                 AND dt.status='confirmed')"
+                    .into(),
+            );
+            params.push(Box::new(tag));
+        }
+
+        // 日期过滤：ContentDate 维度走 ISO 字符串比较；其余走 ms 数值列。
+        // 镜像 documents::list 的分流模式（评审记录 M1-1）。
+        match f.date_dim {
+            DateDim::ContentDate => {
+                if let Some(ref from) = f.date_from_iso {
+                    wheres.push("d.content_date >= ?".into());
+                    params.push(Box::new(from.clone()));
+                }
+                if let Some(ref to) = f.date_to_iso {
+                    wheres.push("d.content_date <= ?".into());
+                    params.push(Box::new(to.clone()));
+                }
+            }
+            _ => {
+                let col = f.date_dim.order_expr();
+                if let Some(from) = f.date_from_ms {
+                    wheres.push(format!("{col} >= ?"));
+                    params.push(Box::new(from));
+                }
+                if let Some(to) = f.date_to_ms {
+                    wheres.push(format!("{col} <= ?"));
+                    params.push(Box::new(to));
+                }
+            }
+        }
+
+        let sql = format!(
+            "SELECT ch.id, ch.doc_id, ch.text, ch.char_start, ch.char_end,
+                    bm25(chunks_fts) AS score, d.title, d.source, d.uploaded_at
+             FROM chunks_fts
+             JOIN chunks ch ON ch.id = chunks_fts.rowid
+             JOIN documents d ON d.id = ch.doc_id
+             WHERE {}
+             ORDER BY score LIMIT 200",
+            wheres.join(" AND ")
+        );
+        let mut stmt = c.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, f64>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                    ))
+                },
+            )?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        // 按文档聚合：bm25 越小越相关，取每文档最优块
+        let mut groups: Vec<DocGroup> = vec![];
+        for (chunk_id, doc_id, text, c0, c1, score, title, source, up) in rows {
+            match groups.iter_mut().find(|g| g.doc_id == doc_id) {
+                Some(g) => {
+                    g.total_hits += 1;
+                    if score < g.best.score {
+                        g.best = FtsHit {
+                            chunk_id,
+                            score,
+                            char_start: c0,
+                            char_end: c1,
+                            snippet: make_snippet(&text, &tokens),
+                        };
+                    }
+                }
+                None => groups.push(DocGroup {
+                    doc_id,
+                    title,
+                    source,
+                    uploaded_at: up,
+                    best: FtsHit {
+                        chunk_id,
+                        score,
+                        char_start: c0,
+                        char_end: c1,
+                        snippet: make_snippet(&text, &tokens),
+                    },
+                    total_hits: 1,
+                    fallback_or,
+                }),
+            }
+            if groups.len() >= limit as usize {
+                break;
+            }
+        }
+        Ok(groups)
+    })
+}
+
+/// 应用层摘录（FTS5 snippet 基于分词列不可读，设计 §7.1）：
+/// 以首个命中词为中心截窗（前 40 / 后 120 char），并标注窗内所有命中区间。
+fn make_snippet(chunk_text: &str, tokens: &[String]) -> Snippet {
+    let chars: Vec<char> = chunk_text.chars().collect();
+    let lower: String = chunk_text.to_lowercase();
+    let lower_chars: Vec<char> = lower.chars().collect();
+
+    let find_from = |tok: &str, from: usize| -> Option<(usize, usize)> {
+        let tl: Vec<char> = tok.to_lowercase().chars().collect();
+        if tl.is_empty() || lower_chars.len() < tl.len() {
+            return None;
+        }
+        (from..=lower_chars.len() - tl.len())
+            .find(|&i| lower_chars[i..i + tl.len()] == tl[..])
+            .map(|i| (i, i + tl.len()))
+    };
+
+    let first = tokens.iter().filter_map(|t| find_from(t, 0)).min_by_key(|&(s, _)| s);
+    let (anchor, _) = first.unwrap_or((0, 0));
+    let start = anchor.saturating_sub(40);
+    let end = (anchor + 120).min(chars.len());
+    let window: String = chars[start..end].iter().collect();
+
+    let mut highlights = vec![];
+    for t in tokens {
+        let mut from = start;
+        while let Some((s, e)) = find_from(t, from) {
+            if s >= end {
+                break;
+            }
+            if e <= end {
+                highlights.push((s - start, e - start));
+            }
+            from = e;
+        }
+    }
+    highlights.sort_unstable();
+    highlights.dedup();
+    let mut text = window;
+    if start > 0 {
+        text = format!("…{text}");
+        for h in &mut highlights {
+            h.0 += 1;
+            h.1 += 1;
+        }
+    }
+    if end < chars.len() {
+        text.push('…');
+    }
+    Snippet { text, highlights }
+}

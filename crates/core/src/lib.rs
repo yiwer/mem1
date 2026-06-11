@@ -7,5 +7,6 @@ pub mod ingest;
 pub mod jobs;
 pub mod logging;
 pub mod paths;
+pub mod search;
 pub mod secrets;
 pub mod settings;
