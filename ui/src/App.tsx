@@ -18,7 +18,7 @@ export default function App() {
   }, [message]);
 
   return (
-    <Space direction="vertical" size="large" style={{ padding: 24, width: "100%" }}>
+    <Space orientation="vertical" size="large" style={{ padding: 24, width: "100%" }}>
       <Typography.Title level={3}>mem1 · 个人知识中枢（M0 骨架）</Typography.Title>
       <Card title="运行状态">
         {status ? (
