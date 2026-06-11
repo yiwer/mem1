@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import {
   App as AntApp, Badge, Button, Card, Col, DatePicker, Descriptions, Form, Input, Row, Select,
   Space, Tabs, Tag, Typography,
@@ -62,10 +62,6 @@ export default function DocDetailPage() {
       qq.state.data && ["queued", "processing"].includes(qq.state.data.status) ? 2000 : false,
   });
   const [form] = Form.useForm();
-
-  // Suppress unused variable warning — useState is needed for future tab control
-  const [, setActiveTab] = useState<string | undefined>(undefined);
-  void setActiveTab;
 
   const saveMeta = useMutation({
     mutationFn: async () => {
