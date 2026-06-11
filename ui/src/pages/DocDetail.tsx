@@ -17,10 +17,15 @@ function RawView({ text, hl }: { text: string; hl: [number, number] | null }) {
   const parts = useMemo(() => {
     if (!hl) return null;
     const cs = Array.from(text);
+    // 截断到文本长度：重摄取后偏移可能漂移（陈旧搜索链接）——
+    // 区间整体越界时放弃高亮而非滚动到错误位置
+    const a = Math.min(hl[0], cs.length);
+    const b = Math.min(hl[1], cs.length);
+    if (b <= a) return null;
     return {
-      before: cs.slice(0, hl[0]).join(""),
-      mid: cs.slice(hl[0], hl[1]).join(""),
-      after: cs.slice(hl[1]).join(""),
+      before: cs.slice(0, a).join(""),
+      mid: cs.slice(a, b).join(""),
+      after: cs.slice(b).join(""),
     };
   }, [text, hl]);
   useEffect(() => {
@@ -72,7 +77,12 @@ export default function DocDetailPage() {
         v.content_date ? (v.content_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
         (v.note as string | undefined)?.trim() ? (v.note as string).trim() : null,
       );
-      await api.setUserTags(id, (v.tags as string[] | undefined) ?? []);
+      // 两步非原子：meta 成功而 tags 失败时区分提示（原子化合并命令列 M2 备选）
+      try {
+        await api.setUserTags(id, (v.tags as string[] | undefined) ?? []);
+      } catch (e) {
+        throw new Error(`标签保存失败（元数据已保存）: ${String(e)}`);
+      }
     },
     onSuccess: () => {
       message.success("已保存（不会触发重新摄取）");
@@ -83,9 +93,18 @@ export default function DocDetailPage() {
     onError: (e) => message.error(String(e)),
   });
 
+  if (q.isError) {
+    return <Typography.Text type="danger">加载失败：{String(q.error)}</Typography.Text>;
+  }
   if (!q.data) return <Typography.Text type="secondary">加载中…</Typography.Text>;
   const d = q.data;
-  const stages = JSON.parse(d.stages || "{}") as Record<string, string>;
+  // 防御解析：stages 理论上恒为合法 JSON，但渲染期 throw 会炸掉整页
+  let stages: Record<string, string> = {};
+  try {
+    stages = JSON.parse(d.stages || "{}") as Record<string, string>;
+  } catch {
+    // 保持空对象，阶段行显示 "—"
+  }
   const st = STATUS_LABEL[d.status] ?? { text: d.status, color: "default" };
   const userTags = d.tags.filter((t) => t.origin === "user").map((t) => t.name);
   const suggested = d.tags.filter((t) => t.origin === "ai" && t.status === "suggested");
@@ -100,11 +119,14 @@ export default function DocDetailPage() {
             d.status === "failed" && (
               <Button
                 onClick={() =>
-                  api.retryIngest(id).then(() => {
-                    message.info("已重新入队");
-                    qc.invalidateQueries({ queryKey: ["document", id] });
-                    qc.invalidateQueries({ queryKey: ["jobs"] });
-                  })
+                  api
+                    .retryIngest(id)
+                    .then(() => {
+                      message.info("已重新入队");
+                      qc.invalidateQueries({ queryKey: ["document", id] });
+                      qc.invalidateQueries({ queryKey: ["jobs"] });
+                    })
+                    .catch((e) => message.error(`重试失败：${String(e)}`))
                 }
               >
                 重试摄取
