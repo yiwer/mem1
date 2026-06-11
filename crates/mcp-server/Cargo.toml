@@ -1,0 +1,7 @@
+[package]
+name = "mem1-mcp-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mem1-core = { path = "../core" }
