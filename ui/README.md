@@ -71,3 +71,9 @@ export default defineConfig([
   },
 ])
 ```
+
+## 依赖说明
+
+`@tanstack/react-query` 与 `zustand` 在 M0 仅预装未使用——M1 的六页路由
+（资料库/搜索/问答/详情/任务/设置）将分别用于 command 调用缓存与 UI 状态，
+请勿当作冗余依赖移除（见 docs/技术设计文档_v0.1.md §9）。
