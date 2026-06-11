@@ -39,6 +39,10 @@ export interface DocDetail {
   content_date: string | null;
   status: string;
   stages: string;
+  // Rust 侧 serde(flatten) 同样带出以下内部字段——补全类型防 any 化；
+  // 属内部实现细节，UI 不要展示（评审备注）
+  content_hash: string | null;
+  attachment_path: string | null;
   tags: DocTag[];
 }
 

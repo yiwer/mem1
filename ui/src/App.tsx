@@ -12,7 +12,9 @@ import SettingsPage from "./pages/Settings";
 export default function App() {
   const nav = useNavigate();
   const loc = useLocation();
-  const selected = "/" + (loc.pathname.split("/")[1] || "library");
+  const seg = loc.pathname.split("/")[1] || "library";
+  // 文档详情是资料库的下钻页——菜单高亮归位资料库
+  const selected = seg === "doc" ? "/library" : "/" + seg;
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <Layout.Sider theme="light" width={180}>
