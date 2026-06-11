@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod db;
+pub mod ingest;
 pub mod jobs;
 pub mod logging;
 pub mod paths;
