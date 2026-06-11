@@ -10,6 +10,11 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// 初始化全局 Windows 凭据库为 keyring-core 默认 store（幂等）。
+///
+/// keyring-core 的默认 store 是进程级全局：所有 KeyringStore 实例共享同一
+/// 底层凭据库，`service` 字段只是其中的命名空间——这是预期行为，勿把
+/// OnceLock「修」成每实例初始化。初始化失败会被缓存至进程结束；若系统
+/// 条件事后恢复，需重启应用（当前 Store::new 实际不可失败，此为防御约定）。
 fn ensure_windows_store() -> Result<()> {
     static INIT: OnceLock<Result<(), String>> = OnceLock::new();
     INIT.get_or_init(|| {
