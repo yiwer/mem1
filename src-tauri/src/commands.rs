@@ -13,8 +13,11 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
-/// 上传（对话框选择或拖拽都汇聚到这里）。同步阻塞部分为毫秒级 IO + 哈希，
-/// 放 async 命令线程即可（不占主线程）。
+/// 上传（对话框选择或拖拽都汇聚到这里）。
+/// 全文件读取 + blake3 哈希是真阻塞 IO（大 PDF × 批量可达秒级）——
+/// 必须走 spawn_blocking，不得占用 tokio async worker（评审修复）。
+/// 注意：本命令恒返回 Ok——单文件失败封装在 UploadOutcome.result 里
+///（部分成功语义），前端按 result.kind 逐文件提示。
 #[tauri::command]
 pub async fn upload_files(
     state: State<'_, AppState>,
@@ -22,7 +25,11 @@ pub async fn upload_files(
 ) -> CmdResult<Vec<UploadOutcome>> {
     let core = state.core.clone();
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    Ok(pipeline::upload_files(&core.db, &core.data, &paths))
+    tauri::async_runtime::spawn_blocking(move || {
+        pipeline::upload_files(&core.db, &core.data, &paths)
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Serialize)]
@@ -39,6 +46,8 @@ pub async fn list_documents(
     page: u32,
     page_size: u32,
 ) -> CmdResult<DocPage> {
+    // 命令面防御：前端固定 20，但任意调用方传巨值会让 LIMIT 全表返回
+    let page_size = page_size.min(200);
     let (items, total) =
         documents::list(&state.core.db, dim, &filters, page, page_size).map_err(err)?;
     Ok(DocPage { items, total })
@@ -116,53 +125,34 @@ pub async fn list_ingest_jobs(
     state: State<'_, AppState>,
     limit: u32,
 ) -> CmdResult<Vec<IngestJobRow>> {
+    let limit = limit.min(500);
     state
         .core
         .db
-        .read(|c| {
+        .read(move |c| {
+            // LEFT JOIN + json_extract 一次取齐，避免 N+1 标题查询（评审修复）
             let mut stmt = c.prepare(
-                "SELECT j.id, j.payload, j.status, j.attempts, j.error, j.updated_at
-                 FROM jobs j WHERE j.kind = 'ingest'
+                "SELECT j.id, json_extract(j.payload, '$.doc_id'), d.title,
+                        j.status, j.attempts, j.error, j.updated_at
+                 FROM jobs j
+                 LEFT JOIN documents d ON d.id = json_extract(j.payload, '$.doc_id')
+                 WHERE j.kind = 'ingest'
                  ORDER BY j.id DESC LIMIT ?1",
             )?;
             let rows = stmt
                 .query_map([limit as i64], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, u32>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, i64>(5)?,
-                    ))
+                    Ok(IngestJobRow {
+                        job_id: r.get(0)?,
+                        doc_id: r.get(1)?,
+                        doc_title: r.get(2)?,
+                        status: r.get(3)?,
+                        attempts: r.get(4)?,
+                        error: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    })
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            let mut out = vec![];
-            for (job_id, payload, status, attempts, error, updated_at) in rows {
-                let doc_id = serde_json::from_str::<serde_json::Value>(&payload)
-                    .ok()
-                    .and_then(|v| v["doc_id"].as_i64());
-                let doc_title = match doc_id {
-                    Some(id) => c
-                        .query_row(
-                            "SELECT title FROM documents WHERE id=?1",
-                            [id],
-                            |r| r.get(0),
-                        )
-                        .ok(),
-                    None => None,
-                };
-                out.push(IngestJobRow {
-                    job_id,
-                    doc_id,
-                    doc_title,
-                    status,
-                    attempts,
-                    error,
-                    updated_at,
-                });
-            }
-            Ok(out)
+            Ok(rows)
         })
         .map_err(err)
 }
