@@ -107,7 +107,7 @@ fn worker_loop(
             Ok(Some(job)) => {
                 // 认领成功后发 Started 事件
                 if let Some(o) = &observer {
-                    o(&JobEvent::Started { id: job.id, kind: job.kind.clone() });
+                    emit_event(o, &JobEvent::Started { id: job.id, kind: job.kind.clone() });
                 }
 
                 let result = match handlers.get(&job.kind) {
@@ -152,7 +152,7 @@ fn worker_loop(
 
                 // outcome 落库之后发 Finished 事件
                 if let (Some(o), Some(ev)) = (&observer, finished_event) {
-                    o(&ev);
+                    emit_event(o, &ev);
                 }
             }
             Ok(None) => std::thread::sleep(tick),
@@ -161,5 +161,13 @@ fn worker_loop(
                 std::thread::sleep(tick);
             }
         }
+    }
+}
+
+/// 观察者回调的 panic 不得杀死 worker（与 handler 的 catch_unwind 策略对称）。
+/// 事件是尽力而为的通知通道——吞掉 panic 但留日志。
+fn emit_event(o: &Observer, ev: &JobEvent) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o(ev))).is_err() {
+        tracing::error!(?ev, "观察者回调 panic（已忽略）");
     }
 }

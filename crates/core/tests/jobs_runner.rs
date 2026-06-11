@@ -125,6 +125,45 @@ fn observer_receives_started_and_finished_events() {
     ));
 }
 
+/// 锁定双份 status 逻辑的同步：失败路径的 Finished 事件必须与落库一致——
+/// 前两次失败报 queued（将重试）、耗尽后报 failed 且带错误（评审回归锚）。
+#[test]
+fn observer_failure_path_reports_failed_with_error() {
+    use mem1_core::jobs::runner::JobEvent;
+    use std::sync::Mutex;
+
+    let (_d, db) = open_db();
+    let events: Arc<Mutex<Vec<JobEvent>>> = Arc::new(Mutex::new(vec![]));
+    let sink = events.clone();
+
+    let mut runner = JobRunner::new(db.clone(), Duration::from_millis(5));
+    runner.backoff = |_| 0;
+    let h: Handler = Arc::new(|_ctx, _job| anyhow::bail!("观测失败"));
+    runner.register("demo", h);
+    runner.set_observer(Arc::new(move |e| sink.lock().unwrap().push(e.clone())));
+
+    let id = jobs::enqueue(&db, "demo", &serde_json::json!({})).unwrap();
+    runner.start(1);
+    wait_until(|| jobs::get(&db, id).unwrap().status == "failed", "重试耗尽应 failed");
+    runner.shutdown();
+
+    let evs = events.lock().unwrap();
+    assert!(
+        evs.iter().any(|e| matches!(e, JobEvent::Finished { id: i, status, .. }
+            if *i == id && status == "queued")),
+        "前两次失败应报 queued（将重试）"
+    );
+    let last = evs
+        .iter()
+        .rev()
+        .find(|e| matches!(e, JobEvent::Finished { .. }))
+        .expect("应有 Finished 事件");
+    if let JobEvent::Finished { status, error, .. } = last {
+        assert_eq!(status, "failed", "最后一次应报 failed");
+        assert!(error.as_deref().unwrap_or("").contains("观测失败"));
+    }
+}
+
 /// M0 出口验收：模拟崩溃残留的 running 任务，重启恢复后被续跑。
 #[test]
 fn crashed_running_job_resumes_after_recover() {
