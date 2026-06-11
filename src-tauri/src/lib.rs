@@ -6,6 +6,24 @@ use mem1_core::paths::DataDir;
 use std::sync::Arc;
 use tauri::{Emitter, State};
 
+/// AppCore 初始化失败时的最后手段：release 无控制台（windows_subsystem），
+/// 必须给用户可见的诊断出口（M0 评审遗留项）。
+///
+/// 参数用 `&dyn std::fmt::Display` 而非 `&anyhow::Error`，与 commands.rs 的
+/// err 助手惯例一致，也避免在 src-tauri 直接依赖 anyhow（workspace 已有，
+/// 但轻量调用点不值得再引入直接依赖）。
+fn crash_exit(e: &dyn std::fmt::Display) -> ! {
+    let msg = format!("mem1 启动失败：{e:#}");
+    let log = std::env::temp_dir().join("mem1-crash.log");
+    let _ = std::fs::write(&log, &msg);
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("mem1 启动失败")
+        .set_description(format!("{msg}\n\n详情已写入：{}", log.display()))
+        .show();
+    std::process::exit(1);
+}
+
 struct AppState {
     core: Arc<AppCore>,
 }
@@ -38,8 +56,11 @@ fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (core, log_guard) = AppCore::init(DataDir::default_root(), InitOptions::default())
-        .expect("核心初始化失败");
+    let (core, log_guard) =
+        match AppCore::init(DataDir::default_root(), InitOptions::default()) {
+            Ok(v) => v,
+            Err(e) => crash_exit(&e),
+        };
     mem1_core::ingest::tokenize::warm_up(); // jieba 词典后台预热
 
     tauri::Builder::default()
