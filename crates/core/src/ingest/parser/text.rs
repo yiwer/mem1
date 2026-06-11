@@ -19,7 +19,12 @@ fn decode(bytes: &[u8]) -> String {
     let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     det.feed(bytes, true);
     let enc = det.guess(None, chardetng::Utf8Detection::Allow);
-    let (s, _, _) = enc.decode(bytes);
+    let (s, used, had_errors) = enc.decode(bytes);
+    if had_errors {
+        // 探测错误（如 Big5 被猜成 GBK）会产生 U+FFFD 替换字符——文档仍入库
+        // 可检索，但留下可观测线索，避免静默乱码（评审记录；M2 可评估编码覆写）。
+        tracing::warn!(encoding = used.name(), "解码产生替换字符，编码可能误判");
+    }
     s.into_owned()
 }
 
@@ -29,8 +34,29 @@ fn normalize(s: &str) -> String {
 }
 
 /// 取首个 markdown 标题（#~######）文本作为标题猜测。
+/// 文件开头的 YAML frontmatter 块（--- ... ---/...）会被跳过——Obsidian/Hugo
+/// 等工具的 md 普遍带 frontmatter（评审修复）。setext 式标题（=== 下划线）
+/// 不识别：TODO 视真实样本集反馈再议。
 fn md_title(text: &str) -> Option<String> {
-    for line in text.lines() {
+    let mut lines = text.lines().peekable();
+    // 跳过 frontmatter：首个非空行恰为 "---" 时，吃掉至闭合 "---" 或 "..."
+    while let Some(l) = lines.peek() {
+        if l.trim().is_empty() {
+            lines.next();
+            continue;
+        }
+        if l.trim_end() == "---" {
+            lines.next(); // 开栏
+            for inner in lines.by_ref() {
+                let t = inner.trim_end();
+                if t == "---" || t == "..." {
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    for line in lines {
         let l = line.trim_start();
         if let Some(rest) = l.strip_prefix('#') {
             let rest = rest.trim_start_matches('#').trim();
@@ -77,5 +103,23 @@ mod tests {
         let p = dir.path().join("t.txt");
         std::fs::write(&p, "# 这不是标题，txt 不解析 md").unwrap();
         assert!(parse(&p, false).unwrap().title_guess.is_none());
+    }
+
+    #[test]
+    fn md_title_skips_yaml_frontmatter() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("fm.md");
+        std::fs::write(
+            &p,
+            "---\ntags: [笔记]\ndate: 2026-06-12\n---\n\n# 真正的标题\n\n正文。",
+        )
+        .unwrap();
+        let d = parse(&p, true).unwrap();
+        assert_eq!(d.title_guess.as_deref(), Some("真正的标题"));
+
+        // frontmatter 后无标题 → None（不把 frontmatter 键值当标题）
+        let p2 = dir.path().join("fm2.md");
+        std::fs::write(&p2, "---\ntitle: 元数据里的\n---\n\n正文直接开始。").unwrap();
+        assert!(parse(&p2, true).unwrap().title_guess.is_none());
     }
 }
