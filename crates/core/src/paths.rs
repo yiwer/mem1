@@ -1,8 +1,8 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
 /// 数据目录布局（技术设计 §5.1）：
-/// <root>/knowledge.db + attachments/ + exports/ + logs/ + settings.json
+/// `<root>`/knowledge.db + attachments/ + exports/ + logs/ + settings.json
 #[derive(Clone, Debug)]
 pub struct DataDir {
     root: PathBuf,
@@ -13,12 +13,15 @@ impl DataDir {
     pub fn init(root: impl Into<PathBuf>) -> Result<Self> {
         let root = root.into();
         for sub in ["attachments", "exports", "logs"] {
-            std::fs::create_dir_all(root.join(sub))?;
+            let p = root.join(sub);
+            std::fs::create_dir_all(&p)
+                .with_context(|| format!("创建数据子目录失败: {}", p.display()))?;
         }
         Ok(Self { root })
     }
 
     /// 默认根：%APPDATA%/mem1（Windows Roaming）。
+    /// APPDATA 缺失意味着系统环境已损坏，无法安全初始化——此处快速失败（panic）是有意选择。
     pub fn default_root() -> PathBuf {
         dirs::data_dir().expect("无法定位系统数据目录").join("mem1")
     }
