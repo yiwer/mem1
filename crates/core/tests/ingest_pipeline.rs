@@ -8,7 +8,8 @@ struct Env {
     _dir: tempfile::TempDir,
     data: DataDir,
     db: Db,
-    runner: JobRunner,
+    /// 仅为 RAII 持有：Env drop 时 JobRunner::drop 停机 worker
+    _runner: JobRunner,
 }
 
 fn start_env() -> Env {
@@ -19,7 +20,7 @@ fn start_env() -> Env {
     runner.backoff = |_| 0;
     runner.register("ingest", pipeline::ingest_handler(data.clone()));
     runner.start(2);
-    Env { _dir: dir, data, db, runner }
+    Env { _dir: dir, data, db, _runner: runner }
 }
 
 fn wait_status(db: &Db, id: i64, expect: &str) {
@@ -108,7 +109,7 @@ fn upload_md_goes_through_pipeline_to_ready_and_searchable() {
 fn duplicate_upload_is_skipped_with_existing_id() {
     let env = start_env();
     let src = write_md(env._dir.path(), "a.md", "内容相同");
-    let first = pipeline::upload_files(&env.db, &env.data, &[src.clone()]);
+    let first = pipeline::upload_files(&env.db, &env.data, std::slice::from_ref(&src));
     let UploadResult::Queued { doc_id } = first[0].result else { panic!() };
 
     let src2 = write_md(env._dir.path(), "改名同内容.md", "内容相同");
