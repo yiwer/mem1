@@ -175,6 +175,9 @@ fn reingest_replaces_chunks_idempotently() {
     let out = pipeline::upload_files(&env.db, &env.data, &[src]);
     let UploadResult::Queued { doc_id } = out[0].result else { panic!() };
     wait_status(&env.db, doc_id, "ready");
+    // 等原 job 终态：doc=ready 与 job=succeeded 之间存在微窗口，
+    // 若此刻 retry 会被活跃 job 守卫 no-op，测试将退化为假通过
+    wait_job_terminal(&env.db, doc_id);
 
     // 重试（全量重跑）不产生重复 chunks
     pipeline::retry(&env.db, doc_id).unwrap();
