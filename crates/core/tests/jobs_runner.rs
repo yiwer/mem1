@@ -74,6 +74,31 @@ fn unregistered_kind_fails_with_clear_error() {
     runner.shutdown();
 }
 
+/// handler panic 应等价于一次失败尝试：重试耗尽后 failed，
+/// error 记录 panic 信息，且同池 worker 存活继续处理后续任务。
+#[test]
+fn panicking_handler_fails_job_and_pool_survives() {
+    let (_d, db) = open_db();
+    let mut runner = JobRunner::new(db.clone(), Duration::from_millis(5));
+    runner.backoff = |_| 0;
+    let boom: Handler = Arc::new(|_ctx, _job| panic!("解析崩溃"));
+    let ok: Handler = Arc::new(|_ctx, _job| Ok(()));
+    runner.register("boom", boom);
+    runner.register("ok", ok);
+
+    let bad = jobs::enqueue(&db, "boom", &serde_json::json!({})).unwrap();
+    runner.start(1); // 单 worker：若 panic 杀死线程，后续任务必然饿死
+
+    wait_until(|| jobs::get(&db, bad).unwrap().status == "failed", "panic 任务应 failed");
+    let row = jobs::get(&db, bad).unwrap();
+    assert!(row.error.unwrap().contains("handler panic"), "error 应含 panic 信息");
+
+    // 同一个（唯一的）worker 仍能处理新任务 → 线程没死
+    let good = jobs::enqueue(&db, "ok", &serde_json::json!({})).unwrap();
+    wait_until(|| jobs::get(&db, good).unwrap().status == "succeeded", "池应存活");
+    runner.shutdown();
+}
+
 /// M0 出口验收：模拟崩溃残留的 running 任务，重启恢复后被续跑。
 #[test]
 fn crashed_running_job_resumes_after_recover() {

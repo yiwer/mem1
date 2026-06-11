@@ -43,6 +43,7 @@ impl JobRunner {
     }
 
     pub fn start(&mut self, workers: usize) {
+        assert!(self.threads.is_empty(), "JobRunner::start 只能调用一次");
         let handlers = Arc::new(self.handlers.clone());
         for i in 0..workers {
             let db = self.db.clone();
@@ -83,7 +84,21 @@ fn worker_loop(
         match claim_next(&db) {
             Ok(Some(job)) => {
                 let result = match handlers.get(&job.kind) {
-                    Some(h) => h(&JobCtx { db: db.clone() }, &job),
+                    Some(h) => {
+                        // handler panic 不得杀死 worker：catch 后按失败路径走重试/failed，
+                        // error 记录 panic 信息（与 db 写线程的 catch_unwind 策略对称）。
+                        let h = h.clone();
+                        let ctx = JobCtx { db: db.clone() };
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h(&ctx, &job)))
+                            .unwrap_or_else(|p| {
+                                let msg = p
+                                    .downcast_ref::<&str>()
+                                    .copied()
+                                    .or_else(|| p.downcast_ref::<String>().map(|s| s.as_str()))
+                                    .unwrap_or("非字符串 panic");
+                                Err(anyhow::anyhow!("handler panic: {msg}"))
+                            })
+                    }
                     None => Err(anyhow::anyhow!("未注册的任务类型: {}", job.kind)),
                 };
                 let outcome = match result {
