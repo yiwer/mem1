@@ -15,6 +15,9 @@ pub struct Settings {
     pub providers: Vec<ProviderConfig>,
 }
 
+/// 前向兼容契约（M2+）：本结构**没有** `#[serde(default)]`——给它新增字段时
+/// 必须用 `Option<T>` 或字段级 `#[serde(default)]`，否则旧配置文件会整体解析失败
+/// （Settings 级的 default 只在 providers 键缺失时生效，救不了条目内缺字段）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ProviderConfig {
     pub name: String,
@@ -49,9 +52,12 @@ impl Settings {
 
     /// 原子保存：写临时文件后替换。
     /// Windows 上 rename 不覆盖已存在目标，所以先删再改名。
-    /// 单进程应用中这个短暂窗口可接受——若进程在删除后 rename 前崩溃，
-    /// 下次 load 文件缺失会返回默认值（不会读到损坏的半写文件）。
+    /// 残余风险：若进程恰在删除后、rename 前崩溃，目标文件不存在，
+    /// 下次启动 load 会静默返回默认值（用户配置丢失）。单进程桌面应用中
+    /// 该窗口为微秒级、概率极低，权衡后可接受；换取的是绝不读到半写文件。
     pub fn save(&self, path: &Path) -> Result<()> {
+        // with_extension 替换的是最后一段扩展名："settings.json" -> "settings.json.tmp"。
+        // 该语义依赖路径以 .json 结尾（DataDir::settings_path 固定保证）。
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self)?)
             .with_context(|| format!("写入临时配置文件失败: {}", tmp.display()))?;
@@ -93,6 +99,9 @@ mod tests {
         });
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
+        // 落盘内容应为人类可读的 pretty JSON（防止误改为 to_string）
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains('\n'), "保存的 JSON 应为缩进格式");
         // 保存两次（覆盖路径）也成功
         s.save(&path).unwrap();
     }
@@ -113,4 +122,5 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert!(Settings::load(&path).is_err());
     }
+
 }
