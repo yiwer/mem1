@@ -14,6 +14,7 @@ fn is_token(t: &str) -> bool {
 
 /// 索引侧（A6）：切词后空格拼接，供 FTS5 unicode61 按"词"索引。
 /// 标点与空白被丢弃；大小写折叠交给 FTS5（索引/查询两侧一致）。
+/// 注意：纯标点/空白输入返回空串——调用方（chunker/pipeline）需保证文本块非空。
 pub fn fts_tokens(text: &str) -> String {
     jieba()
         .cut(text, false)
@@ -24,7 +25,10 @@ pub fn fts_tokens(text: &str) -> String {
         .join(" ")
 }
 
-/// 查询侧：同一分词器，去重保序。
+/// 查询侧：同一分词器（与索引侧 cut 参数一致，两侧切分必然对称），去重保序。
+/// 保序来自 filter 的惰性求值顺序（seen.insert 按遍历序调用），不是 HashSet 迭代序——
+/// 重构时勿改成「先 collect 再去重」。消费方应将每个 token **独立**加引号构造
+/// MATCH 子句（见 search::fts::build_match），不要把整个查询串包成一个短语。
 pub fn query_tokens(q: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     jieba()
@@ -36,6 +40,7 @@ pub fn query_tokens(q: &str) -> Vec<String> {
 }
 
 /// 后台预热入口（避免首次检索/摄取卡词典加载）。
+/// 只应在进程启动时调用一次；重复调用无害（OnceLock 幂等）但会白开线程。
 pub fn warm_up() {
     std::thread::spawn(|| {
         let _ = jieba();
