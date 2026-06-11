@@ -36,6 +36,8 @@ CREATE TABLE documents (
   updated_at      INTEGER NOT NULL
 );
 CREATE INDEX idx_documents_source ON documents(source);
+-- 复合索引仅对前导列 uploaded_at 提供索引序；其余两个日期排序维度
+-- 在本规模（≤1000 文档）下内存排序即可，刻意不建独立索引。
 CREATE INDEX idx_documents_dates  ON documents(uploaded_at, file_created_at, content_date);
 CREATE UNIQUE INDEX idx_documents_hash ON documents(content_hash) WHERE content_hash IS NOT NULL;
 
