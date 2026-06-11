@@ -78,6 +78,14 @@ pub fn user_set_tags(db: &Db, doc_id: i64, names: &[String]) -> Result<()> {
                 rusqlite::params![doc_id, id, t],
             )?;
         }
+        // 用户显式设置的标签若有同名 AI 待确认建议，视为已确认（用户裁决权）
+        for id in &ids {
+            tx.execute(
+                "UPDATE doc_tags SET status='confirmed'
+                 WHERE doc_id=?1 AND tag_id=?2 AND origin='ai' AND status='suggested'",
+                rusqlite::params![doc_id, id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     })
@@ -101,6 +109,8 @@ pub fn ai_suggest_tags(db: &Db, doc_id: i64, names: &[String]) -> Result<usize> 
             if user_exists > 0 {
                 continue;
             }
+            // PK(doc,tag,'ai') 已存在（含 rejected）时静默跳过——用户拒绝过的建议
+            // 不会因重摄取复活（有意行为）
             added += tx.execute(
                 "INSERT OR IGNORE INTO doc_tags(doc_id, tag_id, origin, status, created_at)
                  VALUES (?1, ?2, 'ai', 'suggested', ?3)",
@@ -113,14 +123,15 @@ pub fn ai_suggest_tags(db: &Db, doc_id: i64, names: &[String]) -> Result<usize> 
 }
 
 /// 用户对 AI 建议的裁决：confirmed / rejected（仅作用于 ai 行）。
-pub fn user_resolve_suggestion(db: &Db, doc_id: i64, tag_id: i64, accept: bool) -> Result<()> {
+/// 返回 true 表示实际命中了一行（ai 行存在且状态已更新），false 表示无匹配行（陈旧 UI 误点）。
+pub fn user_resolve_suggestion(db: &Db, doc_id: i64, tag_id: i64, accept: bool) -> Result<bool> {
     db.write(move |c| {
-        c.execute(
+        let n = c.execute(
             "UPDATE doc_tags SET status = ?3
-             WHERE doc_id=?1 AND tag_id=?2 AND origin='ai'",
+             WHERE doc_id=?1 AND tag_id=?2 AND origin='ai' AND status='suggested'",
             rusqlite::params![doc_id, tag_id, if accept { "confirmed" } else { "rejected" }],
         )?;
-        Ok(())
+        Ok(n > 0)
     })
 }
 
@@ -146,13 +157,16 @@ pub fn tags_of_doc(db: &Db, doc_id: i64) -> Result<Vec<DocTag>> {
 }
 
 /// 标签全集 + 已确认使用数（标签视图与过滤下拉用）。
+/// count=0 的孤儿标签不返回（未来的标签管理视图另立函数）。
 pub fn all_tags(db: &Db) -> Result<Vec<TagCount>> {
     db.read(|c| {
         let mut stmt = c.prepare(
-            "SELECT t.id, t.name,
-                    (SELECT count(*) FROM doc_tags dt
-                     WHERE dt.tag_id = t.id AND dt.status='confirmed') AS n
-             FROM tags t ORDER BY n DESC, t.name",
+            "SELECT id, name, n FROM (
+                SELECT t.id, t.name,
+                       (SELECT count(*) FROM doc_tags dt
+                        WHERE dt.tag_id = t.id AND dt.status='confirmed') AS n
+                FROM tags t
+             ) WHERE n > 0 ORDER BY n DESC, name",
         )?;
         let v = stmt
             .query_map([], |r| {
