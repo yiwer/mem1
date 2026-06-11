@@ -1,8 +1,8 @@
 use mem1_core::ingest::parser::parse_file;
 use std::io::Write;
 
-/// 在测试中程序化构造最小 docx（zip + document.xml），不向仓库提交二进制夹具。
-fn build_docx(path: &std::path::Path, paragraphs: &[&str]) {
+/// 在测试中程序化构造最小 docx（zip + document.xml），body_xml 为 <w:body> 内的原始 XML。
+fn build_docx_raw(path: &std::path::Path, body_xml: &str) {
     let file = std::fs::File::create(path).unwrap();
     let mut z = zip::ZipWriter::new(file);
     let opt: zip::write::FileOptions<'_, ()> =
@@ -20,16 +20,21 @@ fn build_docx(path: &std::path::Path, paragraphs: &[&str]) {
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#).unwrap();
     z.start_file("word/document.xml", opt).unwrap();
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body_xml}</w:body></w:document>"#
+    );
+    z.write_all(doc.as_bytes()).unwrap();
+    z.finish().unwrap();
+}
+
+/// 在测试中程序化构造最小 docx（zip + document.xml），不向仓库提交二进制夹具。
+fn build_docx(path: &std::path::Path, paragraphs: &[&str]) {
     let body: String = paragraphs
         .iter()
         .map(|p| format!("<w:p><w:r><w:t>{p}</w:t></w:r></w:p>"))
         .collect();
-    let doc = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
-    );
-    z.write_all(doc.as_bytes()).unwrap();
-    z.finish().unwrap();
+    build_docx_raw(path, &body);
 }
 
 /// 最小合法 PDF（未压缩内容流，Helvetica Tj）。
@@ -122,5 +127,26 @@ fn pdf_garbage_is_clear_error_not_panic() {
     let p = dir.path().join("bad.pdf");
     std::fs::write(&p, b"%PDF-1.4 then total garbage").unwrap();
     assert!(parse_file(&p, "pdf").is_err());
+}
+
+#[test]
+fn docx_field_codes_and_tabs_are_handled() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("field.docx");
+    // 手工构造含域代码与 tab/br 的 document.xml
+    let body = concat!(
+        "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>",
+        "<w:r><w:instrText xml:space=\"preserve\"> HYPERLINK \"https://evil.example\" </w:instrText></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>",
+        "<w:r><w:t>可见链接文本</w:t></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
+        "<w:p><w:r><w:t>列A</w:t><w:tab/><w:t>列B</w:t><w:br/><w:t>次行</w:t></w:r></w:p>",
+    );
+    build_docx_raw(&p, body);
+    let d = parse_file(&p, "docx").unwrap();
+    assert!(d.text.contains("可见链接文本"), "可见链接文本应存在: {}", d.text);
+    assert!(!d.text.contains("HYPERLINK"), "域指令不得混入正文: {}", d.text);
+    assert!(d.text.contains("列A\t列B"), "w:tab 应映射为制表: {}", d.text);
+    assert!(d.text.contains("列B\n次行"), "w:br 应映射为换行: {}", d.text);
 }
 

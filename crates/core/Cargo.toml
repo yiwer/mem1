@@ -19,7 +19,7 @@ jieba-rs = "0.10.1"
 chardetng = "1.0.0"
 encoding_rs = "0.8.35"
 pdf-extract = "0.10.0"
-zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "0.40.1"
 
 [dev-dependencies]

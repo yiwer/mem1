@@ -5,7 +5,8 @@ use quick_xml::events::Event;
 use std::io::Read;
 use std::path::Path;
 
-/// docx = zip 包，正文在 word/document.xml：抽 <w:t> 文本，</w:p> 作段落分隔。
+/// docx = zip 包，正文在 word/document.xml：只收集 <w:t> 内文本，</w:p> 作段落分隔。
+/// w:tab → '\t'，w:br → '\n'；域指令（w:instrText）不在 w:t 内，故自然过滤。
 pub fn parse(path: &Path) -> Result<ParsedDoc> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("打开 docx 失败: {}", path.display()))?;
@@ -20,14 +21,17 @@ pub fn parse(path: &Path) -> Result<ParsedDoc> {
     let mut reader = quick_xml::Reader::from_str(&xml);
     let mut out = String::new();
     let mut buf = Vec::new();
+    let mut in_w_t = false;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Text(t)) => {
-                if let Ok(s) = t.decode() {
-                    out.push_str(&s);
+            Ok(Event::Start(e)) if e.local_name().as_ref() == b"t" => in_w_t = true,
+            Ok(Event::Text(t)) if in_w_t => {
+                match t.decode() {
+                    Ok(s) => out.push_str(&s),
+                    Err(e) => tracing::warn!("docx 文本节点解码失败: {e}"),
                 }
             }
-            Ok(Event::GeneralRef(r)) => {
+            Ok(Event::GeneralRef(r)) if in_w_t => {
                 // Try numeric character reference first (&#20013; or &#x6587;)
                 if let Ok(Some(ch)) = r.resolve_char_ref() {
                     out.push(ch);
@@ -43,7 +47,16 @@ pub fn parse(path: &Path) -> Result<ParsedDoc> {
                     }
                 }
             }
-            Ok(Event::End(e)) if e.local_name().as_ref() == b"p" => out.push_str("\n\n"),
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"tab" => out.push('\t'),
+                b"br" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" => in_w_t = false,
+                b"p" => out.push_str("\n\n"),
+                _ => {}
+            },
             Ok(Event::Eof) => break,
             Err(e) => anyhow::bail!("document.xml 解析失败: {e}"),
             _ => {}
