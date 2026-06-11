@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod jobs;
+pub mod logging;
 pub mod paths;
 pub mod secrets;
 pub mod settings;
