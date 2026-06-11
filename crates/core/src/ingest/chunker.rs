@@ -19,8 +19,10 @@ pub struct ChunkPiece {
 /// 切块入口。保证：
 /// 1. 每块 text == 原文 chars[char_start..char_end]；
 /// 2. 1 < 块长 ≤ MAX（最后一块可短；单个原子超长围栏允许超 MAX）；
-/// 3. 相邻块 char_start[n] == char_end[n-1] - OVERLAP（除非边界裁剪）；
-/// 4. 代码围栏（``` 行包围）不从中间切开（超长围栏独立成块整体保留）；
+/// 3. 相邻块 char_start[n] == char_end[n-1] - OVERLAP（前进守卫裁剪时例外）；
+/// 4. 代码围栏（``` 行包围）的**结束边界**绝不落入围栏内部（前向原子性）；
+///    已知褶皱：重叠回退可能使下一块的 char_start 落在上一围栏内部 ~100 char——
+///    该块自身区间仍精确还原原文，FR-304 高亮取命中块自身区间，无下游影响。
 /// 5. 全文被覆盖：last.char_end == 总 char 数（首块 start == 0）。
 pub fn chunk(text: &str) -> Vec<ChunkPiece> {
     let chars: Vec<char> = text.chars().collect();
@@ -272,5 +274,48 @@ mod tests {
         let cks = chunk(&t);
         assert_invariants(&t, &cks);
         assert!(cks.len() >= 2, "无边界长文必须硬切");
+    }
+
+    /// 锁定前向原子性：任何块的**结束边界**不得落入围栏内部
+    /// （评审回归锚——防未来重构破坏 §6.3 围栏规则）。
+    #[test]
+    fn chunk_forward_edge_never_splits_a_fence() {
+        let para = "围栏间说明文字。".repeat(55);
+        let fence = format!("```rust\n{}\n```", "fn f() { /* 体 */ }\n".repeat(15));
+        let t = format!("{para}\n\n{fence}\n\n{para}\n\n{fence}\n\n{para}");
+        let cks = chunk(&t);
+        assert_invariants(&t, &cks);
+
+        // 独立 oracle：按行首 ``` 重算围栏 char 区间
+        let chars: Vec<char> = t.chars().collect();
+        let mut regions = vec![];
+        let (mut i, mut line_start, mut open): (usize, usize, Option<usize>) = (0, 0, None);
+        while i <= chars.len() {
+            let at_end = i == chars.len() || chars[i] == '\n';
+            if at_end {
+                let line: String = chars[line_start..i].iter().collect();
+                if line.trim_start().starts_with("```") {
+                    match open {
+                        None => open = Some(line_start),
+                        Some(s) => {
+                            regions.push((s, (i + 1).min(chars.len())));
+                            open = None;
+                        }
+                    }
+                }
+                line_start = i + 1;
+            }
+            i += 1;
+        }
+        assert_eq!(regions.len(), 2, "oracle 应识别两个围栏");
+        for c in &cks {
+            for &(s, e) in &regions {
+                let end = c.char_end as usize;
+                assert!(
+                    !(end > s && end < e),
+                    "块结束边界 {end} 落入围栏 ({s},{e}) 内部"
+                );
+            }
+        }
     }
 }
