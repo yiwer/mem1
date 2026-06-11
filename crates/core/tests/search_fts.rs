@@ -98,3 +98,25 @@ fn empty_query_returns_empty() {
     let (_d, db) = open_db();
     assert!(fts::search(&db, "  ，。 ", &no_filters(), 20).unwrap().is_empty());
 }
+
+#[test]
+fn snippet_survives_non_length_preserving_lowercase() {
+    let (_d, db) = open_db();
+    // İ (U+0130) 小写展开为两个 char——旧实现索引错位/panic
+    seed(&db, "土耳其混排", "upload", 1_000,
+        &["İstanbul 项目使用 Rust tokio 运行时。"]);
+    let groups = fts::search(&db, "tokio", &no_filters(), 20).unwrap();
+    assert_eq!(groups.len(), 1);
+    let s = &groups[0].best.snippet;
+    let sc: Vec<char> = s.text.chars().collect();
+    for &(h0, h1) in &s.highlights {
+        let frag: String = sc[h0..h1].iter().collect();
+        assert_eq!(frag.to_lowercase(), "tokio", "高亮必须精确落在查询词上: {frag}");
+    }
+
+    // 长 İ 前缀：旧实现必 panic（slice 越界）
+    seed(&db, "panic 触发器", "upload", 1_000,
+        &[&format!("{}END 标记词在窗口外", "İ".repeat(200))]);
+    let groups = fts::search(&db, "end", &no_filters(), 20).unwrap();
+    assert!(!groups.is_empty(), "不得 panic 且应命中");
+}

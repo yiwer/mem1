@@ -150,7 +150,7 @@ fn run_query(
              JOIN chunks ch ON ch.id = chunks_fts.rowid
              JOIN documents d ON d.id = ch.doc_id
              WHERE {}
-             ORDER BY score LIMIT 200",
+             ORDER BY score LIMIT 200", // 召回上限口径：最多扫 200 个最优块再聚合，长尾文档可能不见（M1 接受）
             wheres.join(" AND ")
         );
         let mut stmt = c.prepare(&sql)?;
@@ -213,15 +213,23 @@ fn run_query(
     })
 }
 
+/// 保长度的小写折叠：每个 char 只取其小写展开的首字符。
+/// to_lowercase() 可能一变多（İ→i+组合点），会让 lower 与原文索引错位甚至
+/// slice panic——本定位器只为「再找到已被 FTS5 匹配的词」做展示用途，
+/// 丢弃展开尾部不影响功能（评审修复，含 debug_assert 锁不变量）。
+fn fold_lower(s: &str) -> Vec<char> {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+}
+
 /// 应用层摘录（FTS5 snippet 基于分词列不可读，设计 §7.1）：
 /// 以首个命中词为中心截窗（前 40 / 后 120 char），并标注窗内所有命中区间。
 fn make_snippet(chunk_text: &str, tokens: &[String]) -> Snippet {
     let chars: Vec<char> = chunk_text.chars().collect();
-    let lower: String = chunk_text.to_lowercase();
-    let lower_chars: Vec<char> = lower.chars().collect();
+    let lower_chars = fold_lower(chunk_text);
+    debug_assert_eq!(chars.len(), lower_chars.len(), "fold_lower 必须保 char 数");
 
     let find_from = |tok: &str, from: usize| -> Option<(usize, usize)> {
-        let tl: Vec<char> = tok.to_lowercase().chars().collect();
+        let tl = fold_lower(tok);
         if tl.is_empty() || lower_chars.len() < tl.len() {
             return None;
         }
