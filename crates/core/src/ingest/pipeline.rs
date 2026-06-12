@@ -211,7 +211,8 @@ fn finalize_status(db: &Db, doc_id: i64) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(&stages).unwrap_or_else(|_| serde_json::json!({}));
     let degraded = ["embed", "tag", "summary"].iter().any(|s| {
         v[*s].as_str().is_some_and(|m| {
-            m == embed_marker::OFFLINE || m.starts_with("failed:")
+            // 前缀从常量派生（trim_end 去掉尾空格）——改 FAILED_PREFIX 此处不会失配
+            m == embed_marker::OFFLINE || m.starts_with(embed_marker::FAILED_PREFIX.trim_end())
         })
     });
     set_status(db, doc_id, if degraded { "partial" } else { "ready" })
@@ -464,7 +465,12 @@ pub fn reenqueue_pending_embeds(db: &Db) -> Result<usize> {
         let needs = |m: &Option<String>, status: &str| -> bool {
             match m.as_deref() {
                 Some(x) if x == embed_marker::OFFLINE || x == embed_marker::UNCONFIGURED => true,
-                Some(x) if status == "partial" && x.starts_with("failed:") => true,
+                Some(x)
+                    if status == "partial"
+                        && x.starts_with(embed_marker::FAILED_PREFIX.trim_end()) =>
+                {
+                    true
+                }
                 _ => false,
             }
         };
