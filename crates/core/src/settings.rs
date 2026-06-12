@@ -4,6 +4,26 @@ use std::path::Path;
 
 pub const DEFAULT_MCP_PORT: u16 = 27121;
 
+/// DashScope embedding 模型名（FR-601/602）。
+pub const DASHSCOPE_EMBED_MODEL: &str = "text-embedding-v4";
+
+/// 任务→模型绑定（FR-602）。provider 为 ProviderConfig.name 引用。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ModelBinding {
+    pub provider: String,
+    pub model: String,
+}
+
+/// 四类任务的独立模型映射（embedding 与生成端点分离明示——FR-602）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct TaskModels {
+    pub qa: Option<ModelBinding>,
+    pub summary: Option<ModelBinding>,
+    pub tagging: Option<ModelBinding>,
+    pub embed: Option<ModelBinding>,
+}
+
 /// 应用配置（FR-601 骨架版，M2 扩展任务模型映射等字段）。
 /// 红线：本文件永不出现明文密钥——密钥只存 keyring，这里只存引用名（FR-603）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -13,6 +33,9 @@ pub struct Settings {
     pub mcp_enabled: bool,
     pub mcp_port: u16,
     pub providers: Vec<ProviderConfig>,
+    pub task_models: TaskModels,
+    /// 向量维度（变更需重建索引——A9；与 meta.embedding_dim 在 ensure_ready 时对账）
+    pub embedding_dim: u32,
 }
 
 /// 前向兼容契约（M2+）：本结构**没有** `#[serde(default)]`——给它新增字段时
@@ -25,6 +48,9 @@ pub struct ProviderConfig {
     pub model: String,
     /// keyring 条目名（如 "provider/dashscope"）
     pub api_key_ref: String,
+    /// 该 provider 无 embedding 能力（如 DeepSeek）——UI 绑定 embed 时警示
+    #[serde(default)]
+    pub no_embedding: bool,
 }
 
 impl Default for Settings {
@@ -34,7 +60,31 @@ impl Default for Settings {
             mcp_enabled: true,
             mcp_port: DEFAULT_MCP_PORT,
             providers: vec![],
+            task_models: TaskModels::default(),
+            embedding_dim: 1024,
         }
+    }
+}
+
+/// DashScope OpenAI 兼容模式预设（FR-601）。
+pub fn dashscope_preset() -> ProviderConfig {
+    ProviderConfig {
+        name: "dashscope".into(),
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+        model: "qwen-plus".into(),
+        api_key_ref: "provider/dashscope".into(),
+        no_embedding: false,
+    }
+}
+
+/// DeepSeek 预设——官方 API 无 embedding 接口（UI 据 no_embedding 警示）。
+pub fn deepseek_preset() -> ProviderConfig {
+    ProviderConfig {
+        name: "deepseek".into(),
+        base_url: "https://api.deepseek.com/v1".into(),
+        model: "deepseek-chat".into(),
+        api_key_ref: "provider/deepseek".into(),
+        no_embedding: true,
     }
 }
 
@@ -96,6 +146,7 @@ mod tests {
             base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
             model: "qwen-plus".into(),
             api_key_ref: "provider/dashscope".into(),
+            no_embedding: false,
         });
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
@@ -121,6 +172,52 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{ not json").unwrap();
         assert!(Settings::load(&path).is_err());
+    }
+
+    #[test]
+    fn m1_settings_file_loads_with_m2_defaults() {
+        // M1 期落盘的旧文件（无 M2 字段）必须可加载且取默认值（前向兼容契约）
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{ "offline": false, "mcp_enabled": true, "mcp_port": 27121,
+                 "providers": [{ "name": "x", "base_url": "http://b", "model": "m",
+                                  "api_key_ref": "provider/x" }] }"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path).unwrap();
+        assert_eq!(s.embedding_dim, 1024);
+        assert!(s.task_models.embed.is_none());
+        assert!(!s.providers[0].no_embedding, "旧 provider 条目缺字段应默认 false");
+    }
+
+    #[test]
+    fn presets_have_expected_shape() {
+        let d = dashscope_preset();
+        assert_eq!(d.name, "dashscope");
+        assert!(d.base_url.contains("compatible-mode/v1"));
+        assert!(!d.no_embedding);
+        let k = deepseek_preset();
+        assert_eq!(k.name, "deepseek");
+        assert!(k.no_embedding, "DeepSeek 无 embedding 接口（PRD FR-602 风险项）");
+        assert_eq!(DASHSCOPE_EMBED_MODEL, "text-embedding-v4");
+    }
+
+    #[test]
+    fn task_models_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut s = Settings::default();
+        s.task_models.embed = Some(ModelBinding {
+            provider: "dashscope".into(),
+            model: DASHSCOPE_EMBED_MODEL.into(),
+        });
+        s.embedding_dim = 512;
+        s.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.task_models.embed.as_ref().unwrap().model, DASHSCOPE_EMBED_MODEL);
+        assert_eq!(loaded.embedding_dim, 512);
     }
 
 }
