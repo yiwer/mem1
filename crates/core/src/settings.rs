@@ -34,7 +34,8 @@ pub struct Settings {
     pub mcp_port: u16,
     pub providers: Vec<ProviderConfig>,
     pub task_models: TaskModels,
-    /// 向量维度（变更需重建索引——A9；与 meta.embedding_dim 在 ensure_ready 时对账）
+    /// 向量维度（变更需重建索引——A9；与 meta.embedding_dim 在 ensure_ready 时对账）。
+    /// 合法域 64..=4096 由命令层校验；直接改配置文件可旁路（桌面单用户接受）。
     pub embedding_dim: u32,
 }
 
@@ -67,6 +68,8 @@ impl Default for Settings {
 }
 
 /// DashScope OpenAI 兼容模式预设（FR-601）。
+/// model = 对话默认；embedding 模型由 TaskModels.embed.model 指定（= DASHSCOPE_EMBED_MODEL）。
+/// api_key_ref 必须等于 "provider/{name}"——M2-9 save_provider 按此约定生成（测试已锁）。
 pub fn dashscope_preset() -> ProviderConfig {
     ProviderConfig {
         name: "dashscope".into(),
@@ -202,6 +205,9 @@ mod tests {
         assert_eq!(k.name, "deepseek");
         assert!(k.no_embedding, "DeepSeek 无 embedding 接口（PRD FR-602 风险项）");
         assert_eq!(DASHSCOPE_EMBED_MODEL, "text-embedding-v4");
+        // 锁定 keyring 命名契约：api_key_ref == "provider/{name}"（M2-9 依赖）
+        assert_eq!(d.api_key_ref, "provider/dashscope");
+        assert_eq!(k.api_key_ref, "provider/deepseek");
     }
 
     #[test]
