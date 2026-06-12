@@ -2,6 +2,7 @@
 //! 本 crate 禁止依赖 tauri / rmcp / axum（技术设计 §4.2 依赖方向红线）。
 
 pub mod app;
+pub mod archive;
 pub mod db;
 pub mod ingest;
 pub mod jobs;
