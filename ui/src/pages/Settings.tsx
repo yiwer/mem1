@@ -19,7 +19,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { ModelBinding, ProviderView, TaskModels } from "../api/types";
+import type { ModelBinding, PrivacyRow, ProviderView, TaskModels } from "../api/types";
 
 const IN_TAURI = isTauri();
 type AppStatus = { version: string; data_dir: string; schema_version: number };
@@ -52,7 +52,9 @@ function ProviderCard() {
     onSuccess: () => {
       message.success("已保存（密钥存入系统凭据库，不落配置文件）");
       setEditing(null);
+      // 隐私清单展示 provider 端点，随设置一并失效（评审修复）
       void qc.invalidateQueries({ queryKey: ["settings"] });
+      void qc.invalidateQueries({ queryKey: ["privacy"] });
     },
     onError: (e) => { void message.error(String(e)); },
   });
@@ -94,7 +96,10 @@ function ProviderCard() {
             onClick={() =>
               void api
                 .applyPreset("dashscope")
-                .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                .then(() => {
+                  void qc.invalidateQueries({ queryKey: ["settings"] });
+                  void qc.invalidateQueries({ queryKey: ["privacy"] });
+                })
                 .catch((e: unknown) => { void message.error(String(e)); })
             }
           >
@@ -105,7 +110,10 @@ function ProviderCard() {
             onClick={() =>
               void api
                 .applyPreset("deepseek")
-                .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                .then(() => {
+                  void qc.invalidateQueries({ queryKey: ["settings"] });
+                  void qc.invalidateQueries({ queryKey: ["privacy"] });
+                })
                 .catch((e: unknown) => { void message.error(String(e)); })
             }
           >
@@ -168,7 +176,10 @@ function ProviderCard() {
                   onConfirm={() =>
                     void api
                       .deleteProvider(p.name)
-                      .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                      .then(() => {
+                        void qc.invalidateQueries({ queryKey: ["settings"] });
+                        void qc.invalidateQueries({ queryKey: ["privacy"] });
+                      })
                       .catch((e: unknown) => { void message.error(String(e)); })
                   }
                 >
@@ -302,7 +313,9 @@ function TaskModelsCard() {
           try {
             await api.setTaskModels(tm);
             void message.success("映射已保存");
+            // 隐私清单「实时来自任务映射」——绑定变更必须连带失效（评审修复）
             void qc.invalidateQueries({ queryKey: ["settings"] });
+            void qc.invalidateQueries({ queryKey: ["privacy"] });
           } catch (e) {
             void message.error(String(e));
           }
@@ -416,6 +429,7 @@ function PrivacyCard() {
           <Switch
             checked={ov.data?.offline ?? false}
             loading={offlineMutation.isPending}
+            disabled={!IN_TAURI}
             onChange={(v) => { offlineMutation.mutate(v); }}
           />
           <Typography.Text type="secondary">
@@ -423,7 +437,7 @@ function PrivacyCard() {
           </Typography.Text>
         </Space>
         <Typography.Text strong>数据外发清单（实时来自任务映射）</Typography.Text>
-        <Table<{ task: string; provider: string | null; base_url: string | null; payload_desc: string }>
+        <Table<PrivacyRow>
           rowKey="task"
           size="small"
           pagination={false}
