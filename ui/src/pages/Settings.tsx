@@ -95,6 +95,7 @@ function ProviderCard() {
               void api
                 .applyPreset("dashscope")
                 .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                .catch((e: unknown) => { void message.error(String(e)); })
             }
           >
             + DashScope 预设
@@ -105,6 +106,7 @@ function ProviderCard() {
               void api
                 .applyPreset("deepseek")
                 .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                .catch((e: unknown) => { void message.error(String(e)); })
             }
           >
             + DeepSeek 预设
@@ -167,6 +169,7 @@ function ProviderCard() {
                     void api
                       .deleteProvider(p.name)
                       .then(() => qc.invalidateQueries({ queryKey: ["settings"] }))
+                      .catch((e: unknown) => { void message.error(String(e)); })
                   }
                 >
                   <Button size="small" danger>
@@ -200,7 +203,12 @@ function ProviderCard() {
             <Input />
           </Form.Item>
           <Form.Item name="api_key" label="API Key（留空 = 不修改；仅写入系统凭据库）">
-            <Input.Password autoComplete="new-password" />
+            <Input.Password
+              autoComplete="new-password"
+              placeholder={
+                editing !== "new" && editing?.has_key ? "已配置（留空保留现有密钥）" : undefined
+              }
+            />
           </Form.Item>
           <Form.Item name="no_embedding" label="该端点无 embedding 能力" valuePropName="checked">
             <Switch />
@@ -222,6 +230,15 @@ function TaskModelsCard() {
     enabled: IN_TAURI,
   });
   const [form] = Form.useForm();
+  // initialValues 仅首次挂载生效（rc-form 语义）——外部变更（删 provider 时
+  // Rust 侧清绑定等）刷新后必须显式回写，否则下拉残留已删 provider（评审修复）。
+  // react-query 结构共享保证 data 引用仅在内容真变时更新，不会误清在编辑值。
+  const tmData = ov.data?.task_models;
+  useEffect(() => {
+    if (tmData) {
+      form.setFieldsValue(tmData as unknown as Record<string, ModelBinding | null>);
+    }
+  }, [tmData, form]);
   if (!ov.data) return null;
   const providers = ov.data.providers;
 
@@ -267,6 +284,14 @@ function TaskModelsCard() {
             tagging: norm(v.tagging),
             embed: norm(v.embed),
           };
+          // 指向已删 provider 的绑定（表单残留/竞态）一律拒绝——防持久化悬挂绑定（评审修复）
+          const dangling = Object.values(tm).find(
+            (b) => b && !providers.some((p) => p.name === b.provider),
+          );
+          if (dangling) {
+            void message.error(`绑定的 provider「${dangling.provider}」已不存在，请重新选择`);
+            return;
+          }
           const embedProvider = providers.find((p) => p.name === tm.embed?.provider);
           if (embedProvider?.no_embedding) {
             void message.error(
@@ -274,9 +299,13 @@ function TaskModelsCard() {
             );
             return;
           }
-          await api.setTaskModels(tm);
-          void message.success("映射已保存");
-          void qc.invalidateQueries({ queryKey: ["settings"] });
+          try {
+            await api.setTaskModels(tm);
+            void message.success("映射已保存");
+            void qc.invalidateQueries({ queryKey: ["settings"] });
+          } catch (e) {
+            void message.error(String(e));
+          }
         }}
       >
         {bindingField("embed", "向量化", "text-embedding-v4")}
@@ -302,11 +331,12 @@ function VectorIndexCard() {
     enabled: IN_TAURI,
   });
   const [dim, setDim] = useState<number | null>(null);
+  const [estimating, setEstimating] = useState(false);
   if (!ov.data) return null;
   return (
     <Card title="向量索引">
       <Space>
-        <Typography.Text>维度：</Typography.Text>
+        <Typography.Text>维度（64–4096）：</Typography.Text>
         <InputNumber
           min={64}
           max={4096}
@@ -314,25 +344,40 @@ function VectorIndexCard() {
           onChange={(v) => setDim(v)}
         />
         <Button
+          loading={estimating}
           onClick={async () => {
-            if (dim !== null && dim !== ov.data!.embedding_dim) {
-              await api.setEmbeddingDim(dim);
-              void qc.invalidateQueries({ queryKey: ["settings"] });
+            if (estimating) return; // 双击会叠出两个确认弹窗（评审修复）
+            setEstimating(true);
+            try {
+              if (dim !== null && dim !== ov.data!.embedding_dim) {
+                await api.setEmbeddingDim(dim);
+                // 提交后回归跟随 settings 值，防输入态永久遮蔽外部变更（评审修复）
+                setDim(null);
+                void qc.invalidateQueries({ queryKey: ["settings"] });
+              }
+              const est = await api.estimateReembed();
+              modal.confirm({
+                title: "重建向量索引",
+                content: `将重嵌入 ${est.chunks} 个分块（约 ${est.est_tokens} token 外发调用）。维度变更会先清空旧索引。确认？`,
+                onOk: async () => {
+                  try {
+                    const r = await api.startReembed();
+                    void message.info(
+                      r.job_id !== null
+                        ? "重建任务已入队（任务中心可见）"
+                        : "已有进行中的重建任务",
+                    );
+                    void qc.invalidateQueries({ queryKey: ["jobs"] });
+                  } catch (e) {
+                    void message.error(String(e));
+                  }
+                },
+              });
+            } catch (e) {
+              void message.error(String(e));
+            } finally {
+              setEstimating(false);
             }
-            const est = await api.estimateReembed();
-            modal.confirm({
-              title: "重建向量索引",
-              content: `将重嵌入 ${est.chunks} 个分块（约 ${est.est_tokens} token 外发调用）。维度变更会先清空旧索引。确认？`,
-              onOk: async () => {
-                const r = await api.startReembed();
-                void message.info(
-                  r.job_id !== null
-                    ? "重建任务已入队（任务中心可见）"
-                    : "已有进行中的重建任务",
-                );
-                void qc.invalidateQueries({ queryKey: ["jobs"] });
-              },
-            });
           }}
         >
           重建索引（维度/模型变更后）
