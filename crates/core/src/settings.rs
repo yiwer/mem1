@@ -91,6 +91,13 @@ pub fn deepseek_preset() -> ProviderConfig {
     }
 }
 
+/// MCP Bearer token：32 字节 CSPRNG → 64 位十六进制（等熵于 base64url 口径，免引依赖）。
+pub fn generate_token() -> String {
+    let mut buf = [0u8; 32];
+    getrandom::fill(&mut buf).expect("系统 CSPRNG 不可用");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Settings {
     /// 文件缺失 → 默认值；文件损坏 → Err（绝不静默重置用户配置）。
     pub fn load(path: &Path) -> Result<Self> {
@@ -127,6 +134,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generate_token_is_64_hex_and_unique() {
+        let a = super::generate_token();
+        let b = super::generate_token();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn load_missing_file_returns_defaults() {

@@ -5,3 +5,17 @@ edition.workspace = true
 
 [dependencies]
 mem1-core = { path = "../core" }
+rmcp = { version = "=1.7.0", features = ["server", "transport-streamable-http-server"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio-util = "0.7"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+rmcp = { version = "=1.7.0", features = ["server", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
