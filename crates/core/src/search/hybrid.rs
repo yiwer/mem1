@@ -124,7 +124,6 @@ fn rrf_single(hits: Vec<ChunkHit>) -> Vec<ChunkHit> {
 /// chunk 级混合检索（RAG 上下文用，§8.1 hybrid top N）：
 /// 返回融合排序前 limit 个 chunk + degraded（embed 不可用退化为纯关键词）标记。
 /// 与 search() 的差异：不做按文档聚合——同一文档的多个相关块都可入选上下文。
-#[allow(dead_code)] // M3-3 接入后移除
 pub(crate) fn fused_top_chunks(
     db: &Db,
     vec_index: &dyn VectorIndex,
