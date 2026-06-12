@@ -2179,6 +2179,7 @@ dependencies = [
  "serde_json",
  "sqlite-vec",
  "tempfile",
+ "thiserror 2.0.18",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
