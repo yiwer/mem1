@@ -134,8 +134,10 @@ pub fn upsert_conversation(db: &Db, req: UpsertRequest) -> Result<UpsertResult> 
             }
         };
 
-        // dedup 合并
-        let existing: std::collections::HashSet<String> = {
+        // dedup 合并。existing 必须随批内插入同步更新（mut + insert）：
+        // 同一请求里两条同 key 消息（同分钟重复内容/重叠重发）若只查库不记账，
+        // 第二条会撞 UNIQUE(conversation_id, dedup_key) 使整单回滚（评审实证修复）
+        let mut existing: std::collections::HashSet<String> = {
             let mut st = tx.prepare("SELECT dedup_key FROM messages WHERE conversation_id=?1")?;
             st.query_map([conv_id], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<_, _>>()?
@@ -148,8 +150,8 @@ pub fn upsert_conversation(db: &Db, req: UpsertRequest) -> Result<UpsertResult> 
         let mut inserted = 0usize;
         for m in &req2.messages {
             let key = dedup_key(m);
-            if existing.contains(&key) {
-                continue;
+            if !existing.insert(key.clone()) {
+                continue; // 库内已有或本批前文已插
             }
             tx.execute(
                 "INSERT INTO messages(conversation_id, seq, role, content, ts, dedup_key)
@@ -203,7 +205,9 @@ pub fn upsert_conversation(db: &Db, req: UpsertRequest) -> Result<UpsertResult> 
     })?;
     let (conversation_id, document_id, new_messages, total_messages, title) = out;
 
-    // 锁外副作用：标签建议（FR-104 口径）+ 重摄取（§6.5 ——retry 幂等带活跃守卫）
+    // 锁外副作用：标签建议（FR-104 口径）+ 重摄取（§6.5 ——retry 幂等带活跃守卫）。
+    // 已知最终一致缺口（评审备忘）：若该文档的 ingest job 恰在 running 且已过 parse，
+    // 本次新转写不会被其纳入——下次带新消息的归档会再触发，自愈；P0 规模可接受。
     if !req.tags.is_empty() {
         crate::db::tags::ai_suggest_tags(db, document_id, &req.tags)?;
     }

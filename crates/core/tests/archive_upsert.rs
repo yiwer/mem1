@@ -126,6 +126,33 @@ fn dedup_key_falls_back_to_content_hash_with_minute_bucket() {
     assert_eq!(r3.new_messages, 1);
 }
 
+/// 同一批内重复消息（评审实证回归）：不得撞 UNIQUE 整单回滚——
+/// 批内 dedup 与跨批 dedup 同口径，静默跳过。
+#[test]
+fn intra_batch_duplicates_are_skipped_not_fatal() {
+    let (_d, db) = open();
+    // 外部 id 路径：同 id 两条
+    let r1 = archive::upsert_conversation(
+        &db,
+        req(vec![
+            msg(Some("m1"), "user", "重发", Some(1_000)),
+            msg(Some("m1"), "user", "重发", Some(1_000)),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r1.new_messages, 1, "批内同 id 应只入一条");
+    // 哈希路径：同分钟同内容两条
+    let r2 = archive::upsert_conversation(
+        &db,
+        req(vec![
+            msg(None, "tool", "完成", Some(60_000)),
+            msg(None, "tool", "完成", Some(89_000)),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(r2.new_messages, 1, "批内同分钟同内容应只入一条");
+}
+
 /// tags 走 AI 建议（FR-104 保守口径）；title 仅在提供非空时更新。
 #[test]
 fn tags_become_suggestions_and_title_updates_only_when_given() {
