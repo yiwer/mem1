@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ConnectivityReport, DateDim, DocDetail, DocFilters, DocPage, IngestJobRow,
-  ModelBinding, OfflineToggleResult, PrivacyRow, ReembedEstimate, SearchFilters,
+  ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent, ReembedEstimate, SearchFilters,
   SearchMode, SearchOutput, SettingsOverview, TagCount, TaskModels, UploadOutcome,
 } from "./types";
 
@@ -15,7 +15,12 @@ export const api = {
   setUserTags: (id: number, tagNames: string[]) => invoke<void>("set_user_tags", { id, tagNames }),
   listAllTags: () => invoke<TagCount[]>("list_all_tags"),
   listIngestJobs: (limit: number) => invoke<IngestJobRow[]>("list_ingest_jobs", { limit }),
-  retryIngest: (docId: number) => invoke<void>("retry_ingest", { docId }),
+  retryIngest: (docId: number, fromStage?: "embed" | "tag" | "summary") =>
+    invoke<void>("retry_ingest", { docId, fromStage: fromStage ?? null }),
+  resolveTagSuggestion: (docId: number, tagId: number, accept: boolean) =>
+    invoke<boolean>("resolve_tag_suggestion", { docId, tagId, accept }),
+  qaAsk: (question: string, onEvent: Channel<QaEvent>) =>
+    invoke<void>("qa_ask", { question, filters: {}, onEvent }),
 
   // ── M2 commands ─────────────────────────────────────────────────────────────
   getSettingsOverview: () => invoke<SettingsOverview>("get_settings_overview"),
