@@ -218,17 +218,19 @@ impl Mem1Server {
                 }
             }
             // 查询向量化闭包（与 rag 同款：独立 resolve，失败→内部降级关键词）
-            // LRU 键 = 模型|查询（防跨模型串缓存，§7.4）——M5-3 起三消费方共享 AppCore 缓存
+            // LRU 键 = 模型|维度|查询——维度入键自强制失效：同模型改维后旧向量
+            // 复用会 KNN 维度失配（评审实证），键失配自然杜绝
             let embed = |q: &str| -> std::result::Result<Vec<f32>, mem1_core::llm::LlmError> {
-                let r = {
+                let (r, dim) = {
                     let settings = core.settings.lock().unwrap();
-                    mem1_core::llm::router::resolve(
+                    let r = mem1_core::llm::router::resolve(
                         &settings,
                         core.secrets.as_ref(),
                         mem1_core::llm::LlmTask::Embed,
-                    )?
+                    )?;
+                    (r, settings.embedding_dim)
                 };
-                let key = format!("{}|{q}", r.model);
+                let key = format!("{}|{dim}|{q}", r.model);
                 if let Some(v) = core.query_cache.get(&key) {
                     return Ok(v);
                 }

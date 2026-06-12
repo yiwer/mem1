@@ -249,11 +249,13 @@ pub async fn search_docs(
     let core = state.core.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let embed = |q: &str| -> Result<Vec<f32>, LlmError> {
-            let resolved = {
+            let (resolved, dim) = {
                 let s = core.settings.lock().unwrap();
-                router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?
+                let r = router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?;
+                (r, s.embedding_dim)
             };
-            let cache_key = format!("{}|{q}", resolved.model);
+            // 键含维度：同模型改维后旧向量复用会 KNN 维度失配（评审实证），键失配自然杜绝
+            let cache_key = format!("{}|{dim}|{q}", resolved.model);
             if let Some(v) = core.query_cache.get(&cache_key) {
                 return Ok(v);
             }
