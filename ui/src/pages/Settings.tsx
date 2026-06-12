@@ -674,7 +674,7 @@ function DataDirCard() {
                 if (typeof dir !== "string") return;
                 modal.confirm({
                   title: "迁移数据目录？",
-                  content: `将把当前目录完整复制到 ${dir}，随后切换指针并重启。要求任务中心无进行中任务。`,
+                  content: `将把当前目录完整复制到 ${dir}（日志不随迁），随后切换指针并重启。要求任务中心无进行中任务；迁移期间 MCP 接入会临时停止（重启后恢复）。`,
                   onOk: () => migrate.mutate(dir),
                 });
               })();
