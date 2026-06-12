@@ -185,3 +185,61 @@ fn invalid_source_is_rejected() {
     q.source = "upload".into();
     assert!(archive::upsert_conversation(&db, q).is_err());
 }
+
+use mem1_core::app::{AppCore, InitOptions};
+use mem1_core::secrets::MemorySecretStore;
+use std::sync::Arc;
+
+/// 归档→重摄取端到端：会话文档无附件，parse 直通已渲染 text，
+/// chunk/fts 正常，最终 ready 且 FTS 可命中。
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_conversation_ingests_to_ready_and_searchable() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _none) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        jobs.backoff = |_| 0;
+        jobs.register("ingest", mem1_core::ingest::pipeline::ingest_handler(core.clone()));
+    }
+    core.start_workers(2);
+
+    let r = archive::upsert_conversation(
+        &core.db,
+        UpsertRequest {
+            source: "claude_code".into(),
+            external_id: "sess-e2e".into(),
+            title: Some("归档检索回环".into()),
+            messages: vec![
+                msg(Some("m1"), "user", "如何配置混合检索的权重？", Some(1_000)),
+                msg(Some("m2"), "assistant", "混合检索使用 RRF 融合，无需手工权重。", Some(2_000)),
+            ],
+            tags: vec![],
+        },
+    )
+    .unwrap();
+    // 等 ready
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let d = mem1_core::db::documents::get(&core.db, r.document_id).unwrap();
+        if d.status == "ready" {
+            let stages: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+            assert_eq!(stages["parse"], "ok", "{}", d.stages);
+            break;
+        }
+        assert!(d.status != "failed", "不应失败: {}", d.stages);
+        assert!(std::time::Instant::now() < deadline, "超时: {}", d.status);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // FTS 命中（jieba 词级）
+    let hits = mem1_core::search::fts::search(
+        &core.db, "混合 检索", &mem1_core::search::fts::SearchFilters::default(), 10,
+    )
+    .unwrap();
+    assert!(hits.iter().any(|g| g.doc_id == r.document_id), "归档会话应可检索");
+    drop(core);
+}
