@@ -2457,6 +2457,7 @@ dependencies = [
  "mem1-core",
  "reqwest",
  "rmcp",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -74,6 +74,61 @@ struct SaveConversationOutput {
     title: String,
 }
 
+// ── search_knowledge types ───────────────────────────────────────────────────
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+struct SearchFiltersIn {
+    /// ISO 日期（含当日，按上传时间维度）
+    #[serde(default)]
+    date_from: Option<String>,
+    #[serde(default)]
+    date_to: Option<String>,
+    /// 标签名过滤（P0 仅取第一个可解析的标签）
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    sources: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SearchKnowledgeParams {
+    query: String,
+    /// 1..=20，默认 8
+    #[serde(default)]
+    top_k: Option<u32>,
+    #[serde(default)]
+    filters: Option<SearchFiltersIn>,
+    /// P1 生效，P0 恒空返回
+    #[serde(default)]
+    include_memories: Option<bool>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct Locator {
+    char_start: i64,
+    char_end: i64,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct SearchHit {
+    doc_id: i64,
+    chunk_id: i64,
+    title: String,
+    source: String,
+    /// 上传日期（ISO）
+    date: String,
+    snippet: String,
+    score: f64,
+    locator: Locator,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct SearchKnowledgeOutput {
+    results: Vec<SearchHit>,
+    /// P0 恒空（P1 记忆系统）
+    memories: Vec<serde_json::Value>,
+}
+
 // ── Tool router ──────────────────────────────────────────────────────────────
 
 #[tool_router]
@@ -115,6 +170,83 @@ impl Mem1Server {
             total_messages: r.total_messages,
             title: r.title,
         }))
+    }
+
+    /// 混合检索（FR-208）。embed 不可用（离线/未配置）自动降级关键词——不报错。
+    #[tool(description = "混合检索（关键词+语义）个人知识库，返回带 doc_id/chunk_id/char 区间 locator 的命中片段。离线或未配置 embedding 时自动降级为关键词检索。")]
+    async fn search_knowledge(
+        &self,
+        Parameters(p): Parameters<SearchKnowledgeParams>,
+    ) -> Result<Json<SearchKnowledgeOutput>, ErrorData> {
+        let core = self.core.clone();
+        let out = tokio::task::spawn_blocking(move || -> anyhow::Result<SearchKnowledgeOutput> {
+            let top_k = p.top_k.unwrap_or(8).clamp(1, 20);
+            let fin = p.filters.unwrap_or_default();
+            let mut filters = mem1_core::search::fts::SearchFilters {
+                sources: fin.sources,
+                ..Default::default()
+            };
+            // ISO 日期 → uploaded_at ms 边界（date_to 含当日 → +1 天 -1ms）
+            if let Some(d) = fin.date_from.as_deref().and_then(iso_date_to_ms) {
+                filters.date_from_ms = Some(d);
+            }
+            if let Some(d) = fin.date_to.as_deref().and_then(iso_date_to_ms) {
+                filters.date_to_ms = Some(d + 86_400_000 - 1);
+            }
+            // tags：解析第一个已知标签名（P0 口径）
+            if let Some(name) = fin.tags.first() {
+                let name = name.clone();
+                use rusqlite::OptionalExtension as _;
+                filters.tag_id = core.db.read(move |c| {
+                    Ok(c.query_row("SELECT id FROM tags WHERE name=?1", [name], |r| r.get(0))
+                        .optional()?)
+                })?;
+            }
+            // 查询向量化闭包（与 rag 同款：独立 resolve，失败→内部降级关键词）
+            let embed = |q: &str| -> std::result::Result<Vec<f32>, mem1_core::llm::LlmError> {
+                let r = {
+                    let settings = core.settings.lock().unwrap();
+                    mem1_core::llm::router::resolve(
+                        &settings,
+                        core.secrets.as_ref(),
+                        mem1_core::llm::LlmTask::Embed,
+                    )?
+                };
+                let v = core.llm.embed(&r, &[q.to_string()])?;
+                v.into_iter()
+                    .next()
+                    .ok_or_else(|| mem1_core::llm::LlmError::Decode("空向量".into()))
+            };
+            let out = mem1_core::search::hybrid::search(
+                &core.db,
+                core.vec_index.as_ref(),
+                &embed,
+                &p.query,
+                mem1_core::search::hybrid::SearchMode::Hybrid,
+                &filters,
+                top_k,
+            )?;
+            let results = out
+                .groups
+                .into_iter()
+                .map(|g| SearchHit {
+                    doc_id: g.doc_id,
+                    chunk_id: g.best.chunk_id,
+                    title: g.title,
+                    source: g.source,
+                    date: ms_to_iso_date(g.uploaded_at),
+                    snippet: g.best.snippet.text,
+                    score: g.best.score,
+                    locator: Locator { char_start: g.best.char_start, char_end: g.best.char_end },
+                })
+                .collect();
+            let _ = p.include_memories; // P1
+            Ok(SearchKnowledgeOutput { results, memories: vec![] })
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("检索任务异常: {e}"), None))?
+        .map_err(|e| ErrorData::internal_error(format!("{e:#}"), None))?;
+        Ok(Json(out))
     }
 }
 
@@ -255,9 +387,34 @@ fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     Some(days * 86_400_000 + (h * 3_600 + mi * 60 + sec) * 1_000 + millis - tz_ms)
 }
 
+// ── date helpers ─────────────────────────────────────────────────────────────
+
+/// "YYYY-MM-DD" → 当日 00:00 UTC 的 epoch ms。
+fn iso_date_to_ms(s: &str) -> Option<i64> {
+    parse_rfc3339_ms(&format!("{}T00:00:00Z", s.trim()))
+}
+
+/// epoch ms → "YYYY-MM-DD"（civil_from_days，同 core::rag 口径）。
+/// core::search::rag::epoch_ms_to_iso_date 是 pub(crate)，mcp-server 无法访问——
+/// 本地复制并注明同源算法，以 ms_to_iso_date_pins 内联测试钉死正确性。
+fn ms_to_iso_date(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_rfc3339_ms;
+    use super::{iso_date_to_ms, ms_to_iso_date, parse_rfc3339_ms};
 
     #[test]
     fn parse_utc_zero_offset() {
@@ -282,5 +439,23 @@ mod tests {
         assert_eq!(parse_rfc3339_ms("not-a-date"), None);
         assert_eq!(parse_rfc3339_ms(""), None);
         assert_eq!(parse_rfc3339_ms("2026-13-01T00:00:00Z"), None, "month 13 invalid");
+    }
+
+    #[test]
+    fn ms_to_iso_date_pins() {
+        // epoch 0 = 1970-01-01
+        assert_eq!(ms_to_iso_date(0), "1970-01-01");
+        // 2026-06-12T00:00:00Z = 1_781_222_400_000 ms
+        // (1_781_258_400_000 is 10:00:00Z; subtract 10*3600*1000 = 36_000_000)
+        assert_eq!(ms_to_iso_date(1_781_258_400_000 - 36_000_000), "2026-06-12");
+        // round-trip: iso_date_to_ms("2026-06-12") → ms_to_iso_date should give back "2026-06-12"
+        let ms = iso_date_to_ms("2026-06-12").unwrap();
+        assert_eq!(ms_to_iso_date(ms), "2026-06-12");
+    }
+
+    #[test]
+    fn iso_date_to_ms_epoch() {
+        // 1970-01-01 00:00:00Z = 0 ms
+        assert_eq!(iso_date_to_ms("1970-01-01"), Some(0));
     }
 }
