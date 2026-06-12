@@ -297,6 +297,62 @@ pub struct PrivacyRow {
     pub payload_desc: String,
 }
 
+#[derive(Serialize)]
+pub struct UsageView {
+    pub task: String,
+    pub model: String,
+    pub calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    /// 模型不在价格表 → None（UI 显示 —）
+    pub cost_estimate: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct UsageSummary {
+    pub rows: Vec<UsageView>,
+    /// 仅累计有价格的行
+    pub total_cost: f64,
+    /// 有几行因缺价格未计入总额
+    pub unpriced_rows: usize,
+}
+
+/// 用量统计（NFR-5）。days=None 全部历史。口径：含重试重复计费的上界估算。
+#[tauri::command]
+pub async fn usage_stats(
+    state: State<'_, AppState>,
+    days: Option<u32>,
+) -> CmdResult<UsageSummary> {
+    let core = state.core.clone();
+    let since = days.map(|d| jobs::now_ms() - (d as i64) * 86_400_000);
+    let rows = mem1_core::llm::usage_stats(&core.db, since).map_err(err)?;
+    let prices = core.settings.lock().unwrap().price_table.clone();
+    let mut total = 0f64;
+    let mut unpriced = 0usize;
+    let views = rows
+        .into_iter()
+        .map(|r| {
+            let cost = prices.get(&r.model).map(|p| {
+                r.prompt_tokens as f64 / 1e6 * p.prompt_per_1m
+                    + r.completion_tokens as f64 / 1e6 * p.completion_per_1m
+            });
+            match cost {
+                Some(c) => total += c,
+                None => unpriced += 1,
+            }
+            UsageView {
+                task: r.task,
+                model: r.model,
+                calls: r.calls,
+                prompt_tokens: r.prompt_tokens,
+                completion_tokens: r.completion_tokens,
+                cost_estimate: cost,
+            }
+        })
+        .collect();
+    Ok(UsageSummary { rows: views, total_cost: total, unpriced_rows: unpriced })
+}
+
 /// 隐私面板数据（FR-604/NFR-1）：实时来自任务映射，非硬编码文案。
 #[tauri::command]
 pub async fn privacy_manifest(state: State<'_, AppState>) -> CmdResult<Vec<PrivacyRow>> {

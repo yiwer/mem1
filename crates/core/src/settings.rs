@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const DEFAULT_MCP_PORT: u16 = 27121;
@@ -24,6 +25,25 @@ pub struct TaskModels {
     pub embed: Option<ModelBinding>,
 }
 
+/// 模型单价（人民币元 / 百万 token）。出厂值仅为参考，settings.json 可改（§11.4）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Price {
+    pub prompt_per_1m: f64,
+    pub completion_per_1m: f64,
+}
+
+fn default_price_table() -> BTreeMap<String, Price> {
+    // 行情随时变——此表是出厂参考价，用户可直接改 settings.json（UI 编辑 P1）
+    let mut t = BTreeMap::new();
+    t.insert("qwen-plus".into(), Price { prompt_per_1m: 0.8, completion_per_1m: 2.0 });
+    t.insert("qwen-turbo".into(), Price { prompt_per_1m: 0.3, completion_per_1m: 0.6 });
+    t.insert("qwen-max".into(), Price { prompt_per_1m: 2.4, completion_per_1m: 9.6 });
+    t.insert("text-embedding-v4".into(), Price { prompt_per_1m: 0.5, completion_per_1m: 0.0 });
+    t.insert("deepseek-chat".into(), Price { prompt_per_1m: 2.0, completion_per_1m: 3.0 });
+    t.insert("deepseek-reasoner".into(), Price { prompt_per_1m: 4.0, completion_per_1m: 16.0 });
+    t
+}
+
 /// 应用配置（FR-601 骨架版，M2 扩展任务模型映射等字段）。
 /// 红线：本文件永不出现明文密钥——密钥只存 keyring，这里只存引用名（FR-603）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -37,6 +57,9 @@ pub struct Settings {
     /// 向量维度（变更需重建索引——A9；与 meta.embedding_dim 在 ensure_ready 时对账）。
     /// 合法域 64..=4096 由命令层校验；直接改配置文件可旁路（桌面单用户接受）。
     pub embedding_dim: u32,
+    /// 模型单价表（人民币元/百万 token）。出厂值仅供参考，用户可改 settings.json（§11.4）。
+    #[serde(default = "default_price_table")]
+    pub price_table: BTreeMap<String, Price>,
 }
 
 /// 前向兼容契约（M2+）：本结构**没有** `#[serde(default)]`——给它新增字段时
@@ -63,6 +86,7 @@ impl Default for Settings {
             providers: vec![],
             task_models: TaskModels::default(),
             embedding_dim: 1024,
+            price_table: default_price_table(),
         }
     }
 }
@@ -224,6 +248,21 @@ mod tests {
         // 锁定 keyring 命名契约：api_key_ref == "provider/{name}"（M2-9 依赖）
         assert_eq!(d.api_key_ref, "provider/dashscope");
         assert_eq!(k.api_key_ref, "provider/deepseek");
+    }
+
+    #[test]
+    fn price_table_has_factory_defaults_and_roundtrips() {
+        let s = Settings::default();
+        assert!(s.price_table.contains_key("text-embedding-v4"), "出厂表应含常用模型");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        s.save(&p).unwrap();
+        let loaded = Settings::load(&p).unwrap();
+        assert_eq!(loaded.price_table, s.price_table);
+        // 旧配置无该字段 → default 回填（前向兼容契约）
+        std::fs::write(&p, r#"{ "offline": false }"#).unwrap();
+        let migrated = Settings::load(&p).unwrap();
+        assert!(!migrated.price_table.is_empty());
     }
 
     #[test]

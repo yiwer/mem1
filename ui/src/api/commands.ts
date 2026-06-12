@@ -3,6 +3,7 @@ import type {
   ConnectivityReport, DateDim, DocDetail, DocFilters, DocPage, IngestJobRow,
   McpOverview, ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent, ReembedEstimate,
   SearchFilters, SearchMode, SearchOutput, SettingsOverview, TagCount, TaskModels, UploadOutcome,
+  UsageSummary,
 } from "./types";
 
 export const api = {
@@ -37,6 +38,9 @@ export const api = {
   privacyManifest: () => invoke<PrivacyRow[]>("privacy_manifest"),
   searchDocs: (query: string, mode: SearchMode, filters: SearchFilters) =>
     invoke<SearchOutput>("search_docs", { query, mode, filters }),
+
+  // ── M5 commands ─────────────────────────────────────────────────────────────
+  usageStats: (days: number | null) => invoke<UsageSummary>("usage_stats", { days }),
 
   // ── M4 commands ─────────────────────────────────────────────────────────────
   mcpOverview: () => invoke<McpOverview>("mcp_overview"),

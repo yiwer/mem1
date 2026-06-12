@@ -10,6 +10,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -20,7 +21,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels } from "../api/types";
+import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels, UsageView } from "../api/types";
 
 const IN_TAURI = isTauri();
 type AppStatus = { version: string; data_dir: string; schema_version: number };
@@ -567,6 +568,66 @@ function McpCard() {
   );
 }
 
+// ── 用量统计卡（NFR-5）────────────────────────────────────────────────────────
+
+function UsageCard() {
+  const [days, setDays] = useState<number | null>(30);
+  const q = useQuery({
+    queryKey: ["usage", days],
+    queryFn: () => api.usageStats(days),
+    enabled: IN_TAURI,
+  });
+  const TASK_LABEL: Record<string, string> = {
+    qa: "问答", summary: "摘要", tagging: "建议标签", embed: "向量化",
+  };
+  return (
+    <Card
+      title="用量统计（NFR-5）"
+      extra={
+        <Segmented
+          options={[
+            { label: "7 天", value: 7 },
+            { label: "30 天", value: 30 },
+            { label: "全部", value: 0 },
+          ]}
+          value={days ?? 0}
+          onChange={(v) => setDays((v as number) === 0 ? null : (v as number))}
+        />
+      }
+    >
+      <Table<UsageView>
+        rowKey={(r) => `${r.task}|${r.model}`}
+        size="small"
+        pagination={false}
+        loading={q.isFetching}
+        dataSource={q.data?.rows ?? []}
+        locale={{ emptyText: "暂无调用记录" }}
+        columns={[
+          { title: "任务", dataIndex: "task", render: (v: string) => TASK_LABEL[v] ?? v },
+          { title: "模型", dataIndex: "model" },
+          { title: "调用数", dataIndex: "calls", align: "right" },
+          { title: "输入 token", dataIndex: "prompt_tokens", align: "right" },
+          { title: "输出 token", dataIndex: "completion_tokens", align: "right" },
+          {
+            title: "费用估算（元）", align: "right",
+            render: (_: unknown, r: UsageView) => (r.cost_estimate === null ? "—" : r.cost_estimate.toFixed(2)),
+          },
+        ]}
+      />
+      <Space style={{ marginTop: 8 }} orientation="vertical" size={4}>
+        <Typography.Text strong>
+          合计 ≈ {(q.data?.total_cost ?? 0).toFixed(2)} 元
+          {(q.data?.unpriced_rows ?? 0) > 0 && `（另有 ${q.data?.unpriced_rows} 行模型缺单价未计入）`}
+        </Typography.Text>
+        <Typography.Text type="secondary">
+          口径：含任务重试的重复计费，为上界估算非账单；单价表在 settings.json 的
+          price_table 可改（出厂值仅供参考）。
+        </Typography.Text>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 运行状态卡（M0 既有卡迁移封装）──────────────────────────────────────────
 
 function RuntimeCard() {
@@ -617,6 +678,7 @@ export default function SettingsPage() {
       <VectorIndexCard />
       <PrivacyCard />
       <McpCard />
+      <UsageCard />
       <RuntimeCard />
     </Space>
   );
