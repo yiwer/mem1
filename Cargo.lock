@@ -2406,7 +2406,9 @@ dependencies = [
 name = "mem1"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "mem1-core",
+ "mem1-mcp-server",
  "open",
  "rfd 0.17.2",
  "serde",
@@ -2414,6 +2416,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tokio-util",
  "tracing",
 ]
 

@@ -1,12 +1,13 @@
 mod commands;
 mod commands_llm;
+mod commands_mcp;
 mod commands_qa;
 
 use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::ingest::{pipeline, reembed};
 use mem1_core::paths::DataDir;
 use std::sync::Arc;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 /// AppCore 初始化失败时的最后手段：release 无控制台（windows_subsystem），
 /// 必须给用户可见的诊断出口（M0 评审遗留项）。
@@ -26,8 +27,18 @@ fn crash_exit(e: &dyn std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-struct AppState {
-    core: Arc<AppCore>,
+/// 正在运行的 MCP server 句柄（取消令牌 + 实际端口）。
+pub struct McpRuntime {
+    pub ct: tokio_util::sync::CancellationToken,
+    pub port: u16,
+}
+
+pub struct AppState {
+    pub core: Arc<AppCore>,
+    /// 正在运行的 MCP server；None = 未启动或已停止。
+    pub mcp: std::sync::Mutex<Option<McpRuntime>>,
+    /// 最近一次 MCP 启动错误（端口冲突等）；UI 可见（FR-201）。
+    pub mcp_error: std::sync::Mutex<Option<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -56,6 +67,70 @@ fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     open::that(state.core.data.root()).map_err(|e| e.to_string())
 }
 
+/// MCP token：keyring 取或建（条目 "mcp/token"）。
+fn ensure_mcp_token(core: &mem1_core::app::AppCore) -> anyhow::Result<String> {
+    match core.secrets.get("mcp/token") {
+        Ok(Some(t)) if !t.is_empty() => Ok(t),
+        _ => {
+            let t = mem1_core::settings::generate_token();
+            core.secrets.set("mcp/token", &t)?;
+            Ok(t)
+        }
+    }
+}
+
+/// 启动（或重启）MCP server task；失败把原因写入 state.mcp_error（UI 可见，FR-201）。
+///
+/// ct 所有权修正：spawn 前先 clone 一份（ct_keep）存入 McpRuntime，
+/// 原 ct（ct_inner）move 进 spawn 闭包传给 serve()——两者引用同一取消源。
+pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
+    let state: tauri::State<AppState> = app.state();
+    // 先停旧实例
+    if let Some(rt) = state.mcp.lock().unwrap().take() {
+        rt.ct.cancel();
+    }
+    *state.mcp_error.lock().unwrap() = None;
+    let (enabled, port) = {
+        let s = core.settings.lock().unwrap();
+        (s.mcp_enabled, s.mcp_port)
+    };
+    if !enabled {
+        return;
+    }
+    let token = match ensure_mcp_token(&core) {
+        Ok(t) => t,
+        Err(e) => {
+            *state.mcp_error.lock().unwrap() = Some(format!("token 初始化失败: {e:#}"));
+            return;
+        }
+    };
+    // ct_keep：存入 McpRuntime（供外部取消）；ct_inner：move 进 async 块传给 serve()
+    let ct_keep = tokio_util::sync::CancellationToken::new();
+    let ct_inner = ct_keep.clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match mem1_mcp_server::serve(
+            mem1_mcp_server::McpDeps { core, token },
+            port,
+            ct_inner,
+        )
+        .await
+        {
+            Ok(actual) => {
+                let st: tauri::State<AppState> = app2.state();
+                // running 状态为启动成功记录；server task 之后异常退出仅日志可见——
+                // P0 接受，M5 健康检查再清除 stale running 状态。
+                *st.mcp.lock().unwrap() = Some(McpRuntime { ct: ct_keep, port: actual });
+            }
+            Err(e) => {
+                let st: tauri::State<AppState> = app2.state();
+                *st.mcp_error.lock().unwrap() = Some(format!("{e:#}"));
+                tracing::error!("MCP 启动失败: {e:#}");
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (core, log_guard) =
@@ -67,7 +142,11 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init()) // Task 11 用到的文件选择
-        .manage(AppState { core: core.clone() })
+        .manage(AppState {
+            core: core.clone(),
+            mcp: std::sync::Mutex::new(None),
+            mcp_error: std::sync::Mutex::new(None),
+        })
         .manage(log_guard)
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -81,6 +160,7 @@ pub fn run() {
             }
             core.start_workers(2);
             tracing::info!("job worker 已启动（ingest handler 已注册）");
+            start_mcp(&app.handle().clone(), core.clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -108,6 +188,9 @@ pub fn run() {
             commands_llm::privacy_manifest,
             commands_qa::qa_ask,
             commands::resolve_tag_suggestion,
+            commands_mcp::mcp_overview,
+            commands_mcp::reset_mcp_token,
+            commands_mcp::set_mcp_config,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
