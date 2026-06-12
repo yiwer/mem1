@@ -42,6 +42,8 @@ export const api = {
   // ── M5 commands ─────────────────────────────────────────────────────────────
   usageStats: (days: number | null) => invoke<UsageSummary>("usage_stats", { days }),
   qaAbort: () => invoke<void>("qa_abort"),
+  migrateDataDir: (newRoot: string) => invoke<number>("migrate_data_dir", { newRoot }),
+  restartApp: () => invoke<void>("restart_app"),
 
   // ── M4 commands ─────────────────────────────────────────────────────────────
   mcpOverview: () => invoke<McpOverview>("mcp_overview"),

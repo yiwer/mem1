@@ -1,4 +1,5 @@
 mod commands;
+mod commands_data;
 mod commands_llm;
 mod commands_mcp;
 mod commands_qa;
@@ -166,7 +167,7 @@ pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (core, log_guard) =
-        match AppCore::init(DataDir::default_root(), InitOptions::default()) {
+        match AppCore::init(DataDir::resolve_root(), InitOptions::default()) {
             Ok(v) => v,
             Err(e) => crash_exit(&e),
         };
@@ -227,6 +228,8 @@ pub fn run() {
             commands_mcp::mcp_overview,
             commands_mcp::reset_mcp_token,
             commands_mcp::set_mcp_config,
+            commands_data::migrate_data_dir,
+            commands_data::restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

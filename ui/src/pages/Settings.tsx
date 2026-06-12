@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Alert,
   App as AntApp,
@@ -633,6 +634,60 @@ function UsageCard() {
   );
 }
 
+// ── 数据目录与备份引导卡（FR-606）────────────────────────────────────────────
+
+function DataDirCard() {
+  const { message, modal } = AntApp.useApp();
+  const [status, setStatus] = useState<AppStatus | null>(null);
+  useEffect(() => {
+    if (!IN_TAURI) return;
+    invoke<AppStatus>("app_status").then(setStatus).catch(() => undefined);
+  }, []);
+  const migrate = useMutation({
+    mutationFn: (dir: string) => api.migrateDataDir(dir),
+    onSuccess: (n) => {
+      modal.success({
+        title: "迁移完成",
+        content: `已复制 ${n} 个文件。重启后生效——旧目录保留为手动备份，可在确认无误后自行删除。`,
+        okText: "立即重启",
+        onOk: () => void api.restartApp(),
+      });
+    },
+    onError: (e) => { void message.error(String(e)); },
+  });
+  return (
+    <Card title="数据目录与备份（FR-606）">
+      <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <Typography.Text>
+          当前目录：<Typography.Text code>{status?.data_dir ?? "…"}</Typography.Text>
+        </Typography.Text>
+        <Typography.Text type="secondary">
+          备份 = 直接拷贝整个目录（knowledge.db + attachments 等全部内容）。API 密钥与
+          MCP token 存系统凭据库不在目录内：同机恢复无需重填；拷到新机后需在设置页重填。
+        </Typography.Text>
+        <Space>
+          <Button
+            loading={migrate.isPending}
+            onClick={() => {
+              void (async () => {
+                const dir = await openDialog({ directory: true, title: "选择新的数据目录（需为空）" });
+                if (typeof dir !== "string") return;
+                modal.confirm({
+                  title: "迁移数据目录？",
+                  content: `将把当前目录完整复制到 ${dir}，随后切换指针并重启。要求任务中心无进行中任务。`,
+                  onOk: () => migrate.mutate(dir),
+                });
+              })();
+            }}
+          >
+            迁移到新目录…
+          </Button>
+        </Space>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 运行状态卡（M0 既有卡迁移封装）──────────────────────────────────────────
 
 function RuntimeCard() {
@@ -684,6 +739,7 @@ export default function SettingsPage() {
       <PrivacyCard />
       <McpCard />
       <UsageCard />
+      <DataDirCard />
       <RuntimeCard />
     </Space>
   );
