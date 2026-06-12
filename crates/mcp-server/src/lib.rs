@@ -7,14 +7,15 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::Router;
 use mem1_core::app::AppCore;
+use mem1_core::archive::{self, ConvMessage, UpsertRequest};
 use rmcp::handler::server::router::tool::ToolRouter;
-use rmcp::handler::server::wrapper::Json;
+use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::schemars;
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
-use rmcp::{tool, tool_handler, tool_router, ServerHandler};
-use serde::Serialize;
+use rmcp::{tool, tool_handler, tool_router, ErrorData};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -25,7 +26,6 @@ pub struct McpDeps {
 
 #[derive(Clone)]
 struct Mem1Server {
-    #[allow(dead_code)]
     core: Arc<AppCore>,
     tool_router: ToolRouter<Self>,
 }
@@ -36,18 +36,83 @@ impl Mem1Server {
     }
 }
 
-/// 占位输出——M4-4 替换为真实工具时删除。
-#[derive(Serialize, schemars::JsonSchema)]
-struct PingOutput {
-    ok: bool,
+// ── Tool types ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SaveMsg {
+    /// 消息外部 ID，用于去重（可缺省）
+    #[serde(default)]
+    id: Option<String>,
+    /// user / assistant / system / tool
+    role: String,
+    content: String,
+    /// RFC3339 时间戳（可缺省；解析失败按缺省处理）
+    #[serde(default)]
+    timestamp: Option<String>,
 }
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SaveConversationParams {
+    /// 会话外部唯一 ID（如 Claude Code session id）
+    conversation_id: String,
+    /// claude_desktop | claude_code
+    source: String,
+    #[serde(default)]
+    title: Option<String>,
+    messages: Vec<SaveMsg>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+struct SaveConversationOutput {
+    archived: bool,
+    conversation_id: i64,
+    document_id: i64,
+    new_messages: usize,
+    total_messages: i64,
+    title: String,
+}
+
+// ── Tool router ──────────────────────────────────────────────────────────────
 
 #[tool_router]
 impl Mem1Server {
-    // M4-4 替换：占位工具保证 #[tool_router] 宏正常生成 ServerHandler impl
-    #[tool(description = "占位（M4-4 替换为 save_conversation）")]
-    fn _ping(&self) -> Json<PingOutput> {
-        Json(PingOutput { ok: true })
+    /// 归档/增量合并会话（FR-204/205）
+    #[tool(description = "归档或增量合并一段 Claude 会话到知识库。同一 conversation_id 重复调用幂等：已有消息去重，只追加新消息；有新消息时自动触发重新摄取（分块/向量化/标签/摘要）。")]
+    async fn save_conversation(
+        &self,
+        Parameters(p): Parameters<SaveConversationParams>,
+    ) -> Result<Json<SaveConversationOutput>, ErrorData> {
+        let req = UpsertRequest {
+            source: p.source,
+            external_id: p.conversation_id,
+            title: p.title,
+            messages: p
+                .messages
+                .into_iter()
+                .map(|m| ConvMessage {
+                    external_id: m.id,
+                    role: m.role,
+                    content: m.content,
+                    ts_ms: m.timestamp.as_deref().and_then(parse_rfc3339_ms),
+                })
+                .collect(),
+            tags: p.tags,
+        };
+        let db = self.core.db.clone();
+        let r = tokio::task::spawn_blocking(move || archive::upsert_conversation(&db, req))
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("归档任务异常: {e}"), None))?
+            .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
+        Ok(Json(SaveConversationOutput {
+            archived: true,
+            conversation_id: r.conversation_id,
+            document_id: r.document_id,
+            new_messages: r.new_messages,
+            total_messages: r.total_messages,
+            title: r.title,
+        }))
     }
 }
 
@@ -57,7 +122,9 @@ impl Mem1Server {
     instructions = "个人知识中枢：save_conversation 归档会话；search_knowledge 混合检索知识库。",
     router = self.tool_router
 )]
-impl ServerHandler for Mem1Server {}
+impl rmcp::ServerHandler for Mem1Server {}
+
+// ── Auth middleware ───────────────────────────────────────────────────────────
 
 #[derive(Clone)]
 struct AuthState {
@@ -131,4 +198,91 @@ pub async fn serve(deps: McpDeps, port: u16, ct: CancellationToken) -> anyhow::R
         }
     });
     Ok(actual)
+}
+
+// ── parse_rfc3339_ms ─────────────────────────────────────────────────────────
+
+/// RFC3339 → epoch ms；非法返回 None（容忍，不拒整单）。
+/// 支持 `YYYY-MM-DDTHH:MM:SS(.fff)?(Z|±HH:MM)` 格式。
+fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't')
+    {
+        return None;
+    }
+    let num = |a: usize, b: usize| -> Option<i64> { s.get(a..b)?.parse().ok() };
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    let mut idx = 19;
+    let mut millis: i64 = 0;
+    if bytes.get(idx) == Some(&b'.') {
+        let frac_end = s[idx + 1..]
+            .find(|c: char| !c.is_ascii_digit())
+            .map(|p| idx + 1 + p)
+            .unwrap_or(s.len());
+        let frac = &s[idx + 1..frac_end];
+        let scaled = format!("{:0<3}", frac.chars().take(3).collect::<String>());
+        millis = scaled.parse().ok()?;
+        idx = frac_end;
+    }
+    let tz_ms: i64 = match bytes.get(idx) {
+        Some(&b'Z') | Some(&b'z') => 0,
+        Some(&b'+') | Some(&b'-') => {
+            let sign: i64 = if bytes[idx] == b'+' { 1 } else { -1 };
+            let oh: i64 = s.get(idx + 1..idx + 3)?.parse().ok()?;
+            let om: i64 = s.get(idx + 4..idx + 6)?.parse().ok()?;
+            sign * (oh * 60 + om) * 60_000
+        }
+        _ => return None,
+    };
+    // days_from_civil（与 core rag 的 civil_from_days 互逆）
+    let y_adj = if mo <= 2 { y - 1 } else { y };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400_000 + (h * 3_600 + mi * 60 + sec) * 1_000 + millis - tz_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rfc3339_ms;
+
+    #[test]
+    fn parse_utc_zero_offset() {
+        // 2026-06-12T10:00:00Z
+        let ms = parse_rfc3339_ms("2026-06-12T10:00:00Z").unwrap();
+        // Verify it's a reasonable value: corresponds to a real timestamp
+        // 2026-06-12 is 20616 days from epoch (1970-01-01)
+        // 10:00:00 = 36000 seconds
+        // Expected: days_from_civil(2026,6,12)*86400000 + 36000*1000
+        assert!(ms > 0, "should be positive epoch ms");
+        // Cross-check: 2026-06-12T10:00:00+08:00 should give same UTC ms as 2026-06-12T02:00:00Z
+        let ms_plus8 = parse_rfc3339_ms("2026-06-12T18:00:00+08:00").unwrap();
+        assert_eq!(ms, ms_plus8, "+08:00 offset equivalence: both should be 10:00:00 UTC");
+    }
+
+    #[test]
+    fn parse_offset_plus8_equivalence() {
+        // 2026-06-12T10:00:30+08:00 == 2026-06-12T02:00:30Z
+        let ms_offset = parse_rfc3339_ms("2026-06-12T10:00:30+08:00").unwrap();
+        let ms_utc = parse_rfc3339_ms("2026-06-12T02:00:30Z").unwrap();
+        assert_eq!(ms_offset, ms_utc, "RFC3339 +08:00 should equal UTC equivalent");
+    }
+
+    #[test]
+    fn parse_invalid_returns_none() {
+        assert_eq!(parse_rfc3339_ms("not-a-date"), None);
+        assert_eq!(parse_rfc3339_ms(""), None);
+        assert_eq!(parse_rfc3339_ms("2026-13-01T00:00:00Z"), None, "month 13 invalid");
+    }
 }
