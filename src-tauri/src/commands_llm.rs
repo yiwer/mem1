@@ -2,7 +2,6 @@ use crate::AppState;
 use mem1_core::ingest::{pipeline, reembed};
 use mem1_core::jobs;
 use mem1_core::llm::connectivity::{test_provider, ConnectivityReport};
-use mem1_core::llm::query_cache::QueryCache;
 use mem1_core::llm::{router, LlmError, LlmTask};
 use mem1_core::search::fts::SearchFilters;
 use mem1_core::search::hybrid::{self, SearchMode, SearchOutput};
@@ -10,19 +9,12 @@ use mem1_core::settings::{
     dashscope_preset, deepseek_preset, ModelBinding, ProviderConfig, TaskModels,
 };
 use serde::Serialize;
-use std::sync::OnceLock;
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
-}
-
-/// 查询向量 LRU：进程级单例（§7.4 容量 256）
-fn query_cache() -> &'static QueryCache {
-    static C: OnceLock<QueryCache> = OnceLock::new();
-    C.get_or_init(|| QueryCache::new(256))
 }
 
 #[derive(Serialize)]
@@ -257,12 +249,14 @@ pub async fn search_docs(
     let core = state.core.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let embed = |q: &str| -> Result<Vec<f32>, LlmError> {
-            let resolved = {
+            let (resolved, dim) = {
                 let s = core.settings.lock().unwrap();
-                router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?
+                let r = router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?;
+                (r, s.embedding_dim)
             };
-            let cache_key = format!("{}|{q}", resolved.model);
-            if let Some(v) = query_cache().get(&cache_key) {
+            // 键含维度：同模型改维后旧向量复用会 KNN 维度失配（评审实证），键失配自然杜绝
+            let cache_key = format!("{}|{dim}|{q}", resolved.model);
+            if let Some(v) = core.query_cache.get(&cache_key) {
                 return Ok(v);
             }
             let v = core
@@ -271,7 +265,7 @@ pub async fn search_docs(
                 .into_iter()
                 .next()
                 .ok_or_else(|| LlmError::Decode("空向量".into()))?;
-            query_cache().put(cache_key, v.clone());
+            core.query_cache.put(cache_key, v.clone());
             Ok(v)
         };
         hybrid::search(
@@ -295,6 +289,63 @@ pub struct PrivacyRow {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub payload_desc: String,
+}
+
+#[derive(Serialize)]
+pub struct UsageView {
+    pub task: String,
+    pub model: String,
+    pub calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    /// 模型不在价格表 → None（UI 显示 —）
+    pub cost_estimate: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct UsageSummary {
+    pub rows: Vec<UsageView>,
+    /// 仅累计有价格的行
+    pub total_cost: f64,
+    /// 有几行因缺价格未计入总额
+    pub unpriced_rows: usize,
+}
+
+/// 用量统计（NFR-5）。days = 正向回溯天数；None=全部历史；Some(0) 等价「过去 0 天」→空
+///（UI 以 0 哨兵映射 null，不会传 Some(0)）。口径：含重试重复计费的上界估算。
+#[tauri::command]
+pub async fn usage_stats(
+    state: State<'_, AppState>,
+    days: Option<u32>,
+) -> CmdResult<UsageSummary> {
+    let core = state.core.clone();
+    let since = days.map(|d| jobs::now_ms() - (d as i64) * 86_400_000);
+    let rows = mem1_core::llm::usage_stats(&core.db, since).map_err(err)?;
+    let prices = core.settings.lock().unwrap().price_table.clone();
+    let mut total = 0f64;
+    let mut unpriced = 0usize;
+    let views = rows
+        .into_iter()
+        .map(|r| {
+            let cost = prices.get(&r.model).map(|p| {
+                r.prompt_tokens as f64 / 1e6 * p.prompt_per_1m
+                    + r.completion_tokens as f64 / 1e6 * p.completion_per_1m
+            });
+            match cost {
+                Some(c) => total += c,
+                None => unpriced += 1,
+            }
+            UsageView {
+                task: r.task,
+                model: r.model,
+                calls: r.calls,
+                prompt_tokens: r.prompt_tokens,
+                completion_tokens: r.completion_tokens,
+                cost_estimate: cost,
+            }
+        })
+        .collect();
+    Ok(UsageSummary { rows: views, total_cost: total, unpriced_rows: unpriced })
 }
 
 /// 隐私面板数据（FR-604/NFR-1）：实时来自任务映射，非硬编码文案。

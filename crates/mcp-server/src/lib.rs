@@ -218,19 +218,30 @@ impl Mem1Server {
                 }
             }
             // 查询向量化闭包（与 rag 同款：独立 resolve，失败→内部降级关键词）
+            // LRU 键 = 模型|维度|查询——维度入键自强制失效：同模型改维后旧向量
+            // 复用会 KNN 维度失配（评审实证），键失配自然杜绝
             let embed = |q: &str| -> std::result::Result<Vec<f32>, mem1_core::llm::LlmError> {
-                let r = {
+                let (r, dim) = {
                     let settings = core.settings.lock().unwrap();
-                    mem1_core::llm::router::resolve(
+                    let r = mem1_core::llm::router::resolve(
                         &settings,
                         core.secrets.as_ref(),
                         mem1_core::llm::LlmTask::Embed,
-                    )?
+                    )?;
+                    (r, settings.embedding_dim)
                 };
-                let v = core.llm.embed(&r, &[q.to_string()])?;
-                v.into_iter()
+                let key = format!("{}|{dim}|{q}", r.model);
+                if let Some(v) = core.query_cache.get(&key) {
+                    return Ok(v);
+                }
+                let v = core
+                    .llm
+                    .embed(&r, &[q.to_string()])?
+                    .into_iter()
                     .next()
-                    .ok_or_else(|| mem1_core::llm::LlmError::Decode("空向量".into()))
+                    .ok_or_else(|| mem1_core::llm::LlmError::Decode("空向量".into()))?;
+                core.query_cache.put(key, v.clone());
+                Ok(v)
             };
             let out = mem1_core::search::hybrid::search(
                 &core.db,
@@ -321,9 +332,13 @@ async fn auth_middleware(
     Ok(next.run(req).await)
 }
 
-/// 启动 server。绑定失败（端口占用）→ Err 直接可见（FR-201 端口冲突口径）。
-/// 返回实际端口（port=0 时取系统分配——测试用）。
-pub async fn serve(deps: McpDeps, port: u16, ct: CancellationToken) -> anyhow::Result<u16> {
+/// 启动 server。绑定失败 → Err；成功返回 (实际端口, server task 句柄)。
+/// 句柄 resolve = server 退出（优雅取消 → Ok(())；异常 → Err）——宿主用于健康回写（M4 备忘兑现）。
+pub async fn serve(
+    deps: McpDeps,
+    port: u16,
+    ct: CancellationToken,
+) -> anyhow::Result<(u16, tokio::task::JoinHandle<anyhow::Result<()>>)> {
     let core = deps.core;
     let svc: StreamableHttpService<Mem1Server, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(Mem1Server::new(core.clone())),
@@ -339,15 +354,13 @@ pub async fn serve(deps: McpDeps, port: u16, ct: CancellationToken) -> anyhow::R
         .map_err(|e| anyhow::anyhow!("MCP 端口 {port} 绑定失败（可能被占用）: {e}"))?;
     let actual = listener.local_addr()?.port();
     tracing::info!(port = actual, "MCP server 已启动");
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router)
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, router)
             .with_graceful_shutdown(async move { ct.cancelled_owned().await })
             .await
-        {
-            tracing::error!("MCP server 退出异常: {e:#}");
-        }
+            .map_err(|e| anyhow::anyhow!("MCP server 异常退出: {e}"))
     });
-    Ok(actual)
+    Ok((actual, handle))
 }
 
 // ── parse_rfc3339_ms ─────────────────────────────────────────────────────────

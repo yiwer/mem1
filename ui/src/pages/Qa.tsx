@@ -9,6 +9,7 @@ import { useQaStore } from "../stores/qa";
 import type { QaMsg } from "../stores/qa";
 import type { QaSource } from "../api/types";
 import { SOURCE_LABEL } from "../api/types";
+import { moderationHint } from "../api/moderation";
 
 /** 段落内 [S#] 引用渲染：拆出可点击编号 Tag；同时报告该段是否含引用。 */
 function renderCitations(
@@ -132,7 +133,7 @@ function SourceCards({ sources, onJump }: { sources: QaSource[]; onJump: (s: QaS
 
 export default function QaPage() {
   const nav = useNavigate();
-  const { messages, asking, ask } = useQaStore();
+  const { messages, asking, ask, stop } = useQaStore();
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -166,7 +167,8 @@ export default function QaPage() {
             ) : null}
             {m.error && (
               <Alert type="error" showIcon style={{ marginTop: 8 }}
-                message={`回答中断：${m.error}`} />
+                message={`回答中断：${m.error}`}
+                description={moderationHint(m.error)} />
             )}
             <SourceCards sources={m.sources} onJump={jump} />
           </Card>
@@ -202,6 +204,11 @@ export default function QaPage() {
         >
           提问
         </Button>
+        {asking && (
+          <Button danger onClick={() => void stop()}>
+            停止
+          </Button>
+        )}
       </Space.Compact>
     </Space>
   );

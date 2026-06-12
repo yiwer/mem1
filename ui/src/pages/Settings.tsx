@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   Alert,
   App as AntApp,
@@ -10,6 +11,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
   Select,
   Space,
   Switch,
@@ -20,7 +22,8 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels } from "../api/types";
+import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels, UsageView } from "../api/types";
+import { moderationHint } from "../api/moderation";
 
 const IN_TAURI = isTauri();
 type AppStatus = { version: string; data_dir: string; schema_version: number };
@@ -77,6 +80,10 @@ function ProviderCard() {
                   ? `✅ 可用，实测维度 ${r.embed_dim ?? "—"}`
                   : `❌ ${r.embed_error ?? "未知错误"}`}
             </p>
+            {(() => {
+              const hint = moderationHint(`${r.chat_error ?? ""} ${r.embed_error ?? ""}`);
+              return hint ? <Typography.Text type="warning">{hint}</Typography.Text> : null;
+            })()}
           </div>
         ),
       });
@@ -567,6 +574,120 @@ function McpCard() {
   );
 }
 
+// ── 用量统计卡（NFR-5）────────────────────────────────────────────────────────
+
+function UsageCard() {
+  const [days, setDays] = useState<number | null>(30);
+  const q = useQuery({
+    queryKey: ["usage", days],
+    queryFn: () => api.usageStats(days),
+    enabled: IN_TAURI,
+  });
+  const TASK_LABEL: Record<string, string> = {
+    qa: "问答", summary: "摘要", tagging: "建议标签", embed: "向量化",
+  };
+  return (
+    <Card
+      title="用量统计（NFR-5）"
+      extra={
+        <Segmented
+          options={[
+            { label: "7 天", value: 7 },
+            { label: "30 天", value: 30 },
+            { label: "全部", value: 0 },
+          ]}
+          value={days ?? 0}
+          onChange={(v) => setDays((v as number) === 0 ? null : (v as number))}
+        />
+      }
+    >
+      <Table<UsageView>
+        rowKey={(r) => `${r.task}|${r.model}`}
+        size="small"
+        pagination={false}
+        loading={q.isFetching}
+        dataSource={q.data?.rows ?? []}
+        locale={{ emptyText: "暂无调用记录" }}
+        columns={[
+          { title: "任务", dataIndex: "task", render: (v: string) => TASK_LABEL[v] ?? v },
+          { title: "模型", dataIndex: "model" },
+          { title: "调用数", dataIndex: "calls", align: "right" },
+          { title: "输入 token", dataIndex: "prompt_tokens", align: "right" },
+          { title: "输出 token", dataIndex: "completion_tokens", align: "right" },
+          {
+            title: "费用估算（元）", align: "right",
+            render: (_: unknown, r: UsageView) => (r.cost_estimate === null ? "—" : r.cost_estimate.toFixed(2)),
+          },
+        ]}
+      />
+      <Space style={{ marginTop: 8 }} orientation="vertical" size={4}>
+        <Typography.Text strong>
+          合计 ≈ {(q.data?.total_cost ?? 0).toFixed(2)} 元
+          {(q.data?.unpriced_rows ?? 0) > 0 && `（另有 ${q.data?.unpriced_rows} 行模型缺单价未计入）`}
+        </Typography.Text>
+        <Typography.Text type="secondary">
+          口径：含任务重试的重复计费，为上界估算非账单；单价表在 settings.json 的
+          price_table 可改（出厂值仅供参考）。
+        </Typography.Text>
+      </Space>
+    </Card>
+  );
+}
+
+// ── 数据目录与备份引导卡（FR-606）────────────────────────────────────────────
+
+function DataDirCard() {
+  const { message, modal } = AntApp.useApp();
+  const [status, setStatus] = useState<AppStatus | null>(null);
+  useEffect(() => {
+    if (!IN_TAURI) return;
+    invoke<AppStatus>("app_status").then(setStatus).catch(() => undefined);
+  }, []);
+  const migrate = useMutation({
+    mutationFn: (dir: string) => api.migrateDataDir(dir),
+    onSuccess: (n) => {
+      modal.success({
+        title: "迁移完成",
+        content: `已复制 ${n} 个文件。重启后生效——旧目录保留为手动备份，可在确认无误后自行删除。`,
+        okText: "立即重启",
+        onOk: () => void api.restartApp(),
+      });
+    },
+    onError: (e) => { void message.error(String(e)); },
+  });
+  return (
+    <Card title="数据目录与备份（FR-606）">
+      <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <Typography.Text>
+          当前目录：<Typography.Text code>{status?.data_dir ?? "…"}</Typography.Text>
+        </Typography.Text>
+        <Typography.Text type="secondary">
+          备份 = 直接拷贝整个目录（knowledge.db + attachments 等全部内容）。API 密钥与
+          MCP token 存系统凭据库不在目录内：同机恢复无需重填；拷到新机后需在设置页重填。
+        </Typography.Text>
+        <Space>
+          <Button
+            loading={migrate.isPending}
+            onClick={() => {
+              void (async () => {
+                const dir = await openDialog({ directory: true, title: "选择新的数据目录（需为空）" });
+                if (typeof dir !== "string") return;
+                modal.confirm({
+                  title: "迁移数据目录？",
+                  content: `将把当前目录完整复制到 ${dir}（日志不随迁），随后切换指针并重启。要求任务中心无进行中任务；迁移期间 MCP 接入会临时停止（重启后恢复）。`,
+                  onOk: () => migrate.mutate(dir),
+                });
+              })();
+            }}
+          >
+            迁移到新目录…
+          </Button>
+        </Space>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 运行状态卡（M0 既有卡迁移封装）──────────────────────────────────────────
 
 function RuntimeCard() {
@@ -617,6 +738,8 @@ export default function SettingsPage() {
       <VectorIndexCard />
       <PrivacyCard />
       <McpCard />
+      <UsageCard />
+      <DataDirCard />
       <RuntimeCard />
     </Space>
   );

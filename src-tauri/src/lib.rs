@@ -1,4 +1,5 @@
 mod commands;
+mod commands_data;
 mod commands_llm;
 mod commands_mcp;
 mod commands_qa;
@@ -27,10 +28,12 @@ fn crash_exit(e: &dyn std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-/// 正在运行的 MCP server 句柄（取消令牌 + 实际端口）。
+/// 正在运行的 MCP server 句柄（取消令牌 + 实际端口 + 代序）。
 pub struct McpRuntime {
     pub ct: tokio_util::sync::CancellationToken,
     pub port: u16,
+    /// 实例代数：watcher 只清理自己那一代的状态（防新实例被旧 watcher 误清）
+    pub generation: u64,
 }
 
 pub struct AppState {
@@ -39,6 +42,10 @@ pub struct AppState {
     pub mcp: std::sync::Mutex<Option<McpRuntime>>,
     /// 最近一次 MCP 启动错误（端口冲突等）；UI 可见（FR-201）。
     pub mcp_error: std::sync::Mutex<Option<String>>,
+    /// QA 全局中止位：qa_ask 开头清零，qa_abort 命令置位（M5-4）。
+    pub qa_abort: Arc<std::sync::atomic::AtomicBool>,
+    /// MCP 实例代数计数器（u64，SeqCst，单调递增）。
+    pub mcp_gen: std::sync::atomic::AtomicU64,
 }
 
 #[derive(serde::Serialize)]
@@ -84,10 +91,10 @@ fn ensure_mcp_token(core: &mem1_core::app::AppCore) -> anyhow::Result<String> {
 /// ct 所有权修正：spawn 前先 clone 一份（ct_keep）存入 McpRuntime，
 /// 原 ct（ct_inner）move 进 spawn 闭包传给 serve()——两者引用同一取消源。
 ///
-/// 并发重启已知窗口（评审备忘）：runtime 存入发生在 spawn 任务内，连续两次
-/// 重启时后者 take() 可能取到 None——败方 bind 失败写下的 mcp_error 会与胜方
-/// running 状态并存（无服务泄漏，仅 UI 显示混淆）；UI pending 态已挡双击，
-/// 彻底清理归 M5 健康检查。
+/// 并发重启窗口（评审备忘）：runtime 存入发生在 spawn 任务内，连续两次重启时
+/// 后者 take() 可能取到 None——败方 bind 失败写下的 mcp_error 会与胜方 running
+/// 并存（无服务泄漏，仅 UI 混淆）；代际守卫（generation 字段）已关闭「败方 take None」
+/// 窗口的 watcher 误清路径；UI pending 态已挡双击。
 pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
     let state: tauri::State<AppState> = app.state();
     // 先停旧实例
@@ -121,11 +128,32 @@ pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
         )
         .await
         {
-            Ok(actual) => {
-                let st: tauri::State<AppState> = app2.state();
-                // running 状态为启动成功记录；server task 之后异常退出仅日志可见——
-                // P0 接受，M5 健康检查再清除 stale running 状态。
-                *st.mcp.lock().unwrap() = Some(McpRuntime { ct: ct_keep, port: actual });
+            Ok((actual, handle)) => {
+                let this_gen = {
+                    let st: tauri::State<AppState> = app2.state();
+                    let this_gen = st.mcp_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    *st.mcp.lock().unwrap() = Some(McpRuntime { ct: ct_keep, port: actual, generation: this_gen });
+                    this_gen
+                };
+                // 健康回写（M4 备忘兑现）：task 退出 → 仅当仍是本代时清 running / 记错误
+                let app3 = app2.clone();
+                tauri::async_runtime::spawn(async move {
+                    let exit = handle.await;
+                    let st: tauri::State<AppState> = app3.state();
+                    let mut g = st.mcp.lock().unwrap();
+                    if g.as_ref().map(|r| r.generation) == Some(this_gen) {
+                        *g = None;
+                        let msg = match exit {
+                            Ok(Ok(())) => None, // 优雅停机（重启/关闭流程），不算错误
+                            Ok(Err(e)) => Some(format!("{e:#}")),
+                            Err(e) => Some(format!("server task panic: {e}")),
+                        };
+                        if let Some(m) = msg {
+                            *st.mcp_error.lock().unwrap() = Some(m.clone());
+                            tracing::error!("MCP server 退出: {m}");
+                        }
+                    }
+                });
             }
             Err(e) => {
                 let st: tauri::State<AppState> = app2.state();
@@ -139,7 +167,7 @@ pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (core, log_guard) =
-        match AppCore::init(DataDir::default_root(), InitOptions::default()) {
+        match AppCore::init(DataDir::resolve_root(), InitOptions::default()) {
             Ok(v) => v,
             Err(e) => crash_exit(&e),
         };
@@ -151,6 +179,8 @@ pub fn run() {
             core: core.clone(),
             mcp: std::sync::Mutex::new(None),
             mcp_error: std::sync::Mutex::new(None),
+            qa_abort: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mcp_gen: std::sync::atomic::AtomicU64::new(0),
         })
         .manage(log_guard)
         .setup(move |app| {
@@ -191,11 +221,15 @@ pub fn run() {
             commands_llm::start_reembed,
             commands_llm::search_docs,
             commands_llm::privacy_manifest,
+            commands_llm::usage_stats,
             commands_qa::qa_ask,
+            commands_qa::qa_abort,
             commands::resolve_tag_suggestion,
             commands_mcp::mcp_overview,
             commands_mcp::reset_mcp_token,
             commands_mcp::set_mcp_config,
+            commands_data::migrate_data_dir,
+            commands_data::restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

@@ -77,3 +77,56 @@ pub fn record_usage(
         Ok(())
     })
 }
+
+#[derive(Debug, serde::Serialize)]
+pub struct UsageRow {
+    pub task: String,
+    pub model: String,
+    pub calls: i64,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// 用量聚合（NFR-5）。口径：含 job 重试重复计费——上界估算，非账单（M2 记账备忘）。
+pub fn usage_stats(db: &Db, since_ms: Option<i64>) -> Result<Vec<UsageRow>> {
+    db.read(move |c| {
+        let mut stmt = c.prepare(
+            "SELECT task, model, count(*), SUM(prompt_tokens), SUM(completion_tokens)
+             FROM llm_usage WHERE ts >= ?1 GROUP BY task, model ORDER BY task, model",
+        )?;
+        let rows = stmt
+            .query_map([since_ms.unwrap_or(0)], |r| {
+                Ok(UsageRow {
+                    task: r.get(0)?,
+                    model: r.get(1)?,
+                    calls: r.get(2)?,
+                    prompt_tokens: r.get(3)?,
+                    completion_tokens: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_stats_aggregates_by_task_model_with_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("k.db")).unwrap();
+        record_usage(&db, "qa", "p", "m1", 100, 50).unwrap();
+        record_usage(&db, "qa", "p", "m1", 10, 5).unwrap();
+        record_usage(&db, "embed", "p", "m2", 7, 0).unwrap();
+        let rows = usage_stats(&db, None).unwrap();
+        let qa = rows.iter().find(|r| r.task == "qa").unwrap();
+        assert_eq!((qa.calls, qa.prompt_tokens, qa.completion_tokens), (2, 110, 55));
+        assert_eq!(qa.model, "m1");
+        assert!(rows.iter().any(|r| r.task == "embed" && r.prompt_tokens == 7));
+        // since 过滤：未来时间戳 → 空
+        let none = usage_stats(&db, Some(i64::MAX)).unwrap();
+        assert!(none.is_empty());
+    }
+}

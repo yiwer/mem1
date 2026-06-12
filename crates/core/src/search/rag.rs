@@ -157,15 +157,26 @@ pub fn answer_stream(
     };
 
     // 查询向量化闭包：embed 绑定独立 resolve；失败 → fused_top_chunks 内部降级关键词。
-    // 有意未接 search_docs 的查询向量 LRU（其为命令层进程单例，core 不可达）——
-    // 重复提问会重复付 embed 调用；M5 统一记账/缓存口径时一并上提 AppCore（评审裁决）
+    // LRU 键 = 模型|维度|查询——维度入键是自强制失效：同模型改维后旧缓存向量
+    // 若复用会在 vec0 KNN 硬报 Dimension mismatch（评审实证），键失配天然杜绝
     let embed = |q: &str| -> std::result::Result<Vec<f32>, crate::llm::LlmError> {
-        let r = {
+        let (r, dim) = {
             let settings = core.settings.lock().unwrap();
-            router::resolve(&settings, core.secrets.as_ref(), LlmTask::Embed)?
+            let r = router::resolve(&settings, core.secrets.as_ref(), LlmTask::Embed)?;
+            (r, settings.embedding_dim)
         };
-        let v = core.llm.embed(&r, &[q.to_string()])?;
-        v.into_iter().next().ok_or_else(|| crate::llm::LlmError::Decode("空向量".into()))
+        let key = format!("{}|{dim}|{q}", r.model);
+        if let Some(v) = core.query_cache.get(&key) {
+            return Ok(v);
+        }
+        let v = core
+            .llm
+            .embed(&r, &[q.to_string()])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| crate::llm::LlmError::Decode("空向量".into()))?;
+        core.query_cache.put(key, v.clone());
+        Ok(v)
     };
 
     let (hits, degraded) = hybrid::fused_top_chunks(

@@ -120,6 +120,14 @@ export interface PrivacyRow {
 export type SearchMode = "keyword" | "semantic" | "hybrid";
 export interface SearchOutput { groups: DocGroup[]; degraded_to_keyword: boolean }
 
+// ── M5 types ─────────────────────────────────────────────────────────────────
+
+export interface UsageView {
+  task: string; model: string; calls: number;
+  prompt_tokens: number; completion_tokens: number; cost_estimate: number | null;
+}
+export interface UsageSummary { rows: UsageView[]; total_cost: number; unpriced_rows: number }
+
 // ── M4 types ─────────────────────────────────────────────────────────────────
 
 export interface McpOverview {

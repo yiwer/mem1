@@ -24,6 +24,8 @@ pub struct AppCore {
     pub jobs: Mutex<JobRunner>,
     pub vec_index: Arc<crate::search::vector::SqliteVecIndex>,
     pub llm: Arc<crate::llm::client::LlmClient>,
+    /// 查询向量 LRU（§7.4 容量 256）——search_docs / answer_stream / search_knowledge 三方共享（M5-3 上提）
+    pub query_cache: Arc<crate::llm::query_cache::QueryCache>,
 }
 
 pub struct InitOptions {
@@ -63,6 +65,7 @@ impl AppCore {
         let runner = JobRunner::new(db.clone(), JOB_TICK);
         let vec_index = Arc::new(crate::search::vector::SqliteVecIndex::new(db.clone()));
         let llm = Arc::new(crate::llm::client::LlmClient::new(db.clone())?);
+        let query_cache = Arc::new(crate::llm::query_cache::QueryCache::new(256));
         let core = Arc::new(Self {
             data,
             db,
@@ -71,6 +74,7 @@ impl AppCore {
             jobs: Mutex::new(runner),
             vec_index,
             llm,
+            query_cache,
         });
         Ok((core, log_guard))
     }
