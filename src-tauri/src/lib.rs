@@ -71,7 +71,7 @@ pub fn run() {
             let handle = app.handle().clone();
             {
                 let mut jobs = core.jobs.lock().unwrap();
-                jobs.register("ingest", pipeline::ingest_handler(core.data.clone()));
+                jobs.register("ingest", pipeline::ingest_handler(core.clone()));
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));

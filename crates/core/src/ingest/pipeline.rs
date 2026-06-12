@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::search::vector::VectorIndex as _;
 
 #[derive(Debug, Serialize)]
 pub struct UploadOutcome {
@@ -109,18 +110,19 @@ pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
 }
 
 /// ingest 任务 handler（注册 kind = "ingest"）。
-/// M1 阶段链：parse → chunk → fts，全部致命（失败 → failed + job 重试退避）。
-pub fn ingest_handler(data: DataDir) -> Handler {
+/// M2 阶段链：parse → chunk → fts → embed（非致命三态）。
+pub fn ingest_handler(core: Arc<crate::app::AppCore>) -> Handler {
     Arc::new(move |ctx, job| {
         let payload: serde_json::Value = serde_json::from_str(&job.payload)?;
         let doc_id = payload["doc_id"]
             .as_i64()
             .context("ingest payload 缺少 doc_id")?;
-        run_ingest(&ctx.db, &data, doc_id)
+        let data = core.data.clone();
+        run_ingest(&ctx.db, &data, doc_id, &core)
     })
 }
 
-fn run_ingest(db: &Db, data: &DataDir, doc_id: i64) -> Result<()> {
+fn run_ingest(db: &Db, data: &DataDir, doc_id: i64, core: &crate::app::AppCore) -> Result<()> {
     set_status(db, doc_id, "processing")?;
     // 重跑前清空 stages：防止重试失败时残留旧的 ok 阶段误导 UI
     db.write(move |c| {
@@ -136,6 +138,9 @@ fn run_ingest(db: &Db, data: &DataDir, doc_id: i64) -> Result<()> {
         }
         Err(e) => return fail_stage(db, doc_id, "parse", e),
     };
+    // 防孤儿向量（M2-5 评审契约）：趁旧 chunk 行尚在先清本文档向量，
+    // 再让 stage_chunk 替换 chunks——缩块重摄取不再泄漏
+    let _ = core.vec_index.delete_doc(doc_id);
     // —— chunk ——
     if let Err(e) = stage_chunk(db, doc_id, &text) {
         return fail_stage(db, doc_id, "chunk", e);
@@ -147,6 +152,30 @@ fn run_ingest(db: &Db, data: &DataDir, doc_id: i64) -> Result<()> {
     }
     set_stage(db, doc_id, "fts", "ok")?;
 
+    // —— embed（M2：非致命；离线/未配置走 partial/ready 标记）——
+    match stage_embed(core, doc_id) {
+        Ok(()) => {
+            set_stage(db, doc_id, "embed", "ok")?;
+        }
+        Err(e) => {
+            // 三态口径（全局约定）：offline=临时故障→partial；
+            // unconfigured=用户选择→ready 不降级；其余失败→partial
+            let (marker, status) = match e.downcast_ref::<crate::llm::LlmError>() {
+                Some(crate::llm::LlmError::Offline) => ("offline".to_string(), "partial"),
+                Some(crate::llm::LlmError::MissingBinding(_)) => {
+                    ("unconfigured".to_string(), "ready")
+                }
+                _ => {
+                    let msg: String = format!("{e:#}").chars().take(300).collect();
+                    (format!("failed: {msg}"), "partial")
+                }
+            };
+            set_stage(db, doc_id, "embed", &marker)?;
+            set_status(db, doc_id, status)?;
+            tracing::warn!(doc_id, marker, "embed 阶段未完成（文档保持可检索）");
+            return Ok(()); // 非致命：job 正常结束，client 内已重试
+        }
+    }
     set_status(db, doc_id, "ready")?;
     tracing::info!(doc_id, "摄取完成");
     Ok(())
@@ -241,6 +270,53 @@ fn set_stage(db: &Db, doc_id: i64, stage: &str, value: &str) -> Result<()> {
         )?;
         Ok(())
     })
+}
+
+fn stage_embed(core: &crate::app::AppCore, doc_id: i64) -> Result<()> {
+    use crate::llm::{router, LlmTask};
+
+    let (resolved, dim) = {
+        let settings = core.settings.lock().unwrap();
+        let r = router::resolve(&settings, core.secrets.as_ref(), LlmTask::Embed)?;
+        (r, settings.embedding_dim)
+    }; // 锁在网络调用前释放
+
+    core.vec_index.ensure_ready(dim)?;
+    let chunks: Vec<(i64, String)> = core.db.read(move |c| {
+        let mut stmt =
+            c.prepare("SELECT id, text FROM chunks WHERE doc_id = ?1 ORDER BY seq")?;
+        let v = stmt
+            .query_map([doc_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    })?;
+    anyhow::ensure!(!chunks.is_empty(), "无 chunk 可向量化");
+    let texts: Vec<String> = chunks.iter().map(|(_, t)| t.clone()).collect();
+    let vecs = core.llm.embed(&resolved, &texts)?;
+    let items: Vec<(i64, Vec<f32>)> =
+        chunks.iter().map(|(id, _)| *id).zip(vecs).collect();
+    core.vec_index.upsert_doc(doc_id, &items)?;
+    Ok(())
+}
+
+/// 离线/未配置期间落 partial 的文档批量重新入队（恢复在线/完成配置后调用，§11.3 实装口径）。
+pub fn reenqueue_pending_embeds(db: &Db) -> Result<usize> {
+    let pending: Vec<i64> = db.read(|c| {
+        let mut stmt = c.prepare(
+            "SELECT id FROM documents
+             WHERE json_extract(stages, '$.embed') IN ('offline', 'unconfigured')",
+        )?;
+        let v = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    })?;
+    let mut n = 0;
+    for doc_id in pending {
+        retry(db, doc_id)?; // 含活跃 job 守卫
+        n += 1;
+    }
+    Ok(n)
 }
 
 /// 致命阶段失败：记录阶段错误 + 文档置 failed，向 job 框架返回 Err（触发退避重试）。

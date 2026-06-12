@@ -22,6 +22,8 @@ pub struct AppCore {
     /// Tauri 正常退出可能直接 process::exit 跳过析构——M0 可接受：任务级写入
     /// 各自落库，在跑任务由下次启动的 recover_running 续跑。
     pub jobs: Mutex<JobRunner>,
+    pub vec_index: Arc<crate::search::vector::SqliteVecIndex>,
+    pub llm: Arc<crate::llm::client::LlmClient>,
 }
 
 pub struct InitOptions {
@@ -59,12 +61,16 @@ impl AppCore {
             .secrets
             .unwrap_or_else(|| Arc::new(KeyringStore::new(APP_NAME)));
         let runner = JobRunner::new(db.clone(), JOB_TICK);
+        let vec_index = Arc::new(crate::search::vector::SqliteVecIndex::new(db.clone()));
+        let llm = Arc::new(crate::llm::client::LlmClient::new(db.clone())?);
         let core = Arc::new(Self {
             data,
             db,
             settings: Mutex::new(settings),
             secrets,
             jobs: Mutex::new(runner),
+            vec_index,
+            llm,
         });
         Ok((core, log_guard))
     }
