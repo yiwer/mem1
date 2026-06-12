@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// 查询向量 LRU（§7.4：容量 256，键=「模型 + 查询文本」防跨模型串缓存）。
+/// 查询向量 LRU（§7.4：容量 256，键=「模型|维度|查询文本」——模型防跨模型串缓存，
+/// 维度防同模型改维后旧向量 KNN 失配，M5-3 评审实证）。
 pub struct QueryCache {
     inner: Mutex<Inner>,
     cap: usize,
