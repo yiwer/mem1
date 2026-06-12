@@ -24,6 +24,9 @@ quick-xml = "0.40.1"
 sqlite-vec = "0.1.9"
 libsqlite3-sys = "0.28"
 thiserror = "2.0.18"
+reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "json", "rustls"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros"] }
+wiremock = "0.6.5"
