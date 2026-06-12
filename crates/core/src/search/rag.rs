@@ -132,12 +132,16 @@ pub enum QaEvent {
 /// 配置类失败（离线/未绑定 qa）以 Error 事件呈现并返回 Ok——
 /// UI 在对话流里展示，不走 invoke 错误通道（口径：单一呈现路径）。
 /// on_event 返回 false（消费方断开）→ 尽快中止。
+/// 问题长度护栏：上下文有 6000 预算，问题本身也不该无界（极端长问题徒增 token 成本）
+const QUESTION_CHAR_CAP: usize = 2_000;
+
 pub fn answer_stream(
     core: &AppCore,
     question: &str,
     filters: &SearchFilters,
     on_event: &mut dyn FnMut(QaEvent) -> bool,
 ) -> Result<()> {
+    let question = &head_chars(question.trim(), QUESTION_CHAR_CAP);
     // qa 绑定 / 离线闸门（块作用域：锁不跨网络）
     let resolved = {
         let settings = core.settings.lock().unwrap();
@@ -150,7 +154,9 @@ pub fn answer_stream(
         }
     };
 
-    // 查询向量化闭包：embed 绑定独立 resolve；失败 → fused_top_chunks 内部降级关键词
+    // 查询向量化闭包：embed 绑定独立 resolve；失败 → fused_top_chunks 内部降级关键词。
+    // 有意未接 search_docs 的查询向量 LRU（其为命令层进程单例，core 不可达）——
+    // 重复提问会重复付 embed 调用；M5 统一记账/缓存口径时一并上提 AppCore（评审裁决）
     let embed = |q: &str| -> std::result::Result<Vec<f32>, crate::llm::LlmError> {
         let r = {
             let settings = core.settings.lock().unwrap();
