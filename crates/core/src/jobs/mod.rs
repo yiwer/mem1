@@ -139,6 +139,19 @@ pub fn backoff_ms(attempt: u32) -> u64 {
     base - span + nanos % (span * 2 + 1)
 }
 
+/// 恢复挂起任务：paused → queued（离线恢复等场景；§11.3）。
+pub fn resume_paused(db: &Db) -> Result<usize> {
+    db.write(|c| {
+        let n = c.execute(
+            "UPDATE jobs SET status='queued', paused_reason=NULL, next_retry_at=NULL,
+                    updated_at=?1
+             WHERE status='paused'",
+            [now_ms()],
+        )?;
+        Ok(n)
+    })
+}
+
 /// 启动恢复：崩溃遗留的 running → queued，立即可重跑（NFR-4）。
 pub fn recover_running(db: &Db) -> Result<usize> {
     db.write(|c| {

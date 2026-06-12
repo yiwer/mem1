@@ -188,3 +188,52 @@ async fn chat_once_returns_content() {
         .unwrap();
     assert_eq!(out, "pong");
 }
+
+#[tokio::test]
+async fn connectivity_reports_chat_and_embed() {
+    use mem1_core::llm::connectivity::test_provider;
+    use mem1_core::secrets::{MemorySecretStore, SecretStore as _};
+    use mem1_core::settings::{ModelBinding, ProviderConfig, Settings};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{ "message": { "role": "assistant", "content": "ok" } }],
+            "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(embeddings_responder)
+        .mount(&server)
+        .await;
+
+    let (_d, db) = open_db();
+    let c = client(&db);
+    let mut settings = Settings::default();
+    settings.providers.push(ProviderConfig {
+        name: "mock".into(),
+        base_url: server.uri(),
+        model: "fake-chat".into(),
+        api_key_ref: "provider/mock".into(),
+        no_embedding: false,
+    });
+    settings.task_models.embed = Some(ModelBinding {
+        provider: "mock".into(),
+        model: "fake-embed".into(),
+    });
+    let secrets = MemorySecretStore::default();
+    secrets.set("provider/mock", "sk-test").unwrap();
+
+    let report = tokio::task::spawn_blocking(move || {
+        test_provider(&c, &settings, &secrets, "mock")
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(report.chat_ok, "{:?}", report.chat_error);
+    assert_eq!(report.embed_ok, Some(true));
+    assert_eq!(report.embed_dim, Some(4), "应返回实测维度");
+}

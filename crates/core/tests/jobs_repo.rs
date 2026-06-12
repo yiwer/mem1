@@ -96,3 +96,23 @@ fn backoff_schedule_is_1s_4s_16s_with_jitter() {
             "attempt {attempt}: {ms} 不在 {base}±{span} 内");
     }
 }
+
+#[test]
+fn resume_paused_requeues() {
+    let (_d, db) = open_db();
+    let id = jobs::enqueue(&db, "ingest", &serde_json::json!({})).unwrap();
+    db.write(move |c| {
+        c.execute(
+            "UPDATE jobs SET status='paused', paused_reason='offline' WHERE id=?1",
+            [id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(jobs::claim_next(&db).unwrap().is_none(), "paused 不可被认领");
+    let n = jobs::resume_paused(&db).unwrap();
+    assert_eq!(n, 1);
+    let row = jobs::get(&db, id).unwrap();
+    assert_eq!(row.status, "queued");
+    assert!(jobs::claim_next(&db).unwrap().is_some());
+}
