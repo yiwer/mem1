@@ -3,6 +3,7 @@ use super::{record_usage, ChatMessage, LlmError};
 use crate::db::Db;
 use anyhow::Result;
 use serde::Deserialize;
+use std::io::{BufRead as _, BufReader};
 use std::sync::Mutex;
 
 /// DashScope embedding 批上限为 10（以 provider 文档为准，统一取保守值）。
@@ -218,6 +219,120 @@ impl LlmClient {
                 }
             }
         }
+    }
+}
+
+// ─── SSE 流式结构（仅在本模块使用）─────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct StreamChunk {
+    #[serde(default)]
+    choices: Vec<StreamChoice>,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+#[derive(Deserialize)]
+struct StreamChoice {
+    #[serde(default)]
+    delta: StreamDelta,
+}
+#[derive(Deserialize, Default)]
+struct StreamDelta {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+impl LlmClient {
+    /// SSE 流式对话（M3 问答主路径）。on_delta 返回 false 表示消费方已断开
+    /// （如 UI Channel 失效）→ 立即停读，返回已累积文本（Ok，非错误）。
+    /// 超时口径：300s 为**每次读取的空闲上限**（reqwest blocking 每次 read 重新起算，
+    /// 按请求覆盖 client 默认 60s）——非整体预算：provider 持续吐字节就不超时，
+    /// 长答案不被掐断；服务端完全停顿 300s 才判超时 → Network 错误（评审实证口径）；
+    /// 状态码错误仍走 send_with_retry（重试发生在读流之前，无分片重复风险）。
+    /// usage：请求 include_usage；provider 不回传时仅 warn 不记账（M5 统一精确化）。
+    pub fn chat_stream(
+        &self,
+        r: &Resolved,
+        task_name: &str,
+        messages: &[ChatMessage],
+        temperature: Option<f32>,
+        on_delta: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<String, LlmError> {
+        let http = self.http()?;
+        let mut body = serde_json::json!({
+            "model": r.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": { "include_usage": true },
+        });
+        if let Some(t) = temperature {
+            body["temperature"] = serde_json::json!(t);
+        }
+        let resp = self.send_with_retry(|| {
+            http.post(format!("{}/chat/completions", r.base_url))
+                .bearer_auth(&r.api_key)
+                .timeout(std::time::Duration::from_secs(300))
+                .json(&body)
+        })?;
+
+        let mut full = String::new();
+        let mut usage: Option<Usage> = None;
+        let mut aborted = false;
+        let reader = BufReader::new(resp);
+        for line in reader.lines() {
+            let line = match line {
+                Ok(l) => l,
+                Err(e) => {
+                    // 中途断流：已发出的分片不可撤回——向上抛网络错误，
+                    // 调用方负责把已累积文本与错误一起呈现
+                    return Err(LlmError::Network(format!("流读取中断: {e}")));
+                }
+            };
+            let Some(payload) = line.strip_prefix("data:").map(str::trim_start) else {
+                continue; // 空行（事件边界）/ 注释行
+            };
+            if payload == "[DONE]" {
+                break;
+            }
+            let chunk: StreamChunk = match serde_json::from_str(payload) {
+                Ok(c) => c,
+                Err(e) => return Err(LlmError::Decode(format!("SSE 分片解析失败: {e}"))),
+            };
+            if let Some(u) = chunk.usage {
+                usage = Some(u);
+            }
+            if let Some(content) = chunk.choices.first().and_then(|c| c.delta.content.as_deref())
+                && !content.is_empty()
+            {
+                full.push_str(content);
+                if !on_delta(content) {
+                    aborted = true;
+                    break;
+                }
+            }
+        }
+        match usage {
+            Some(u) => {
+                if let Err(e) = record_usage(
+                    &self.db,
+                    task_name,
+                    &r.provider,
+                    &r.model,
+                    u.prompt_tokens,
+                    u.completion_tokens,
+                ) {
+                    tracing::warn!("llm_usage 记账失败（不阻断业务）: {e:#}");
+                }
+            }
+            None if !aborted => {
+                tracing::warn!(
+                    task = task_name,
+                    "流式响应未含 usage（provider 不支持 include_usage），本次未记账"
+                );
+            }
+            None => {} // 主动中止时 usage 缺失是预期内
+        }
+        Ok(full)
     }
 }
 

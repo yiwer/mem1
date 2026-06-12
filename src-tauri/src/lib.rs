@@ -1,5 +1,6 @@
 mod commands;
 mod commands_llm;
+mod commands_qa;
 
 use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::ingest::{pipeline, reembed};
@@ -105,6 +106,8 @@ pub fn run() {
             commands_llm::start_reembed,
             commands_llm::search_docs,
             commands_llm::privacy_manifest,
+            commands_qa::qa_ask,
+            commands::resolve_tag_suggestion,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

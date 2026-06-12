@@ -119,3 +119,16 @@ export interface PrivacyRow {
 }
 export type SearchMode = "keyword" | "semantic" | "hybrid";
 export interface SearchOutput { groups: DocGroup[]; degraded_to_keyword: boolean }
+
+// ── M3 types ─────────────────────────────────────────────────────────────────
+
+export interface QaSource {
+  s_no: number; doc_id: number; chunk_id: number;
+  title: string; source: string; uploaded_at: number;
+  char_start: number; char_end: number; excerpt: string;
+}
+export type QaEvent =
+  | { kind: "sources"; sources: QaSource[] }
+  | { kind: "delta"; text: string }
+  | { kind: "done"; degraded_to_keyword: boolean; model: string }
+  | { kind: "error"; message: string };

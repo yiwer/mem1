@@ -121,6 +121,41 @@ fn rrf_single(hits: Vec<ChunkHit>) -> Vec<ChunkHit> {
         .collect()
 }
 
+/// chunk 级混合检索（RAG 上下文用，§8.1 hybrid top N）：
+/// 返回融合排序前 limit 个 chunk + degraded（embed 不可用退化为纯关键词）标记。
+/// 与 search() 的差异：不做按文档聚合——同一文档的多个相关块都可入选上下文。
+pub(crate) fn fused_top_chunks(
+    db: &Db,
+    vec_index: &dyn VectorIndex,
+    embed: &dyn Fn(&str) -> Result<Vec<f32>, LlmError>,
+    query: &str,
+    filters: &SearchFilters,
+    limit: usize,
+) -> Result<(Vec<ChunkHit>, bool)> {
+    if query.trim().is_empty() {
+        return Ok((vec![], false));
+    }
+    match embed(query) {
+        Ok(qv) => {
+            let (db2, q2, f2) = (db.clone(), query.to_string(), filters.clone());
+            let fts_handle = std::thread::spawn(move || fts::chunk_hits_for_query(&db2, &q2, &f2));
+            let vhits = vector_hits(db, vec_index, &qv, filters)?;
+            let (fts_hits, _fallback) =
+                fts_handle.join().map_err(|_| anyhow::anyhow!("FTS 线程 panic"))??;
+            let mut fused = rrf_fuse(fts_hits, vhits);
+            fused.truncate(limit);
+            Ok((fused, false))
+        }
+        Err(_) => {
+            // 关键词降级：bm25 越小越相关 → 升序排序后截断
+            let (mut hits, _fallback) = fts::chunk_hits_for_query(db, query, filters)?;
+            hits.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
+            hits.truncate(limit);
+            Ok((hits, true))
+        }
+    }
+}
+
 /// 双通道 RRF 融合（§7.3）：score = Σ 1/(60+rank_i)，按 chunk 合并。
 fn rrf_fuse(fts_hits: Vec<ChunkHit>, vec_hits: Vec<ChunkHit>) -> Vec<ChunkHit> {
     let mut acc: HashMap<i64, ChunkHit> = HashMap::new();

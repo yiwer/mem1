@@ -68,6 +68,21 @@ export default function DocDetailPage() {
   });
   const [form] = Form.useForm();
 
+  const resolveSuggestion = useMutation({
+    mutationFn: ({ tagId, accept }: { tagId: number; accept: boolean }) =>
+      api.resolveTagSuggestion(id, tagId, accept),
+    onSuccess: (hit, v) => {
+      if (!hit) {
+        message.warning("该建议已失效（可能已被处理）");
+      } else {
+        message.success(v.accept ? "已确认建议标签" : "已拒绝建议");
+      }
+      qc.invalidateQueries({ queryKey: ["document", id] });
+      qc.invalidateQueries({ queryKey: ["tags"] });
+    },
+    onError: (e) => message.error(String(e)),
+  });
+
   const saveMeta = useMutation({
     mutationFn: async () => {
       const v = await form.validateFields();
@@ -108,6 +123,7 @@ export default function DocDetailPage() {
   const st = STATUS_LABEL[d.status] ?? { text: d.status, color: "default" };
   const userTags = d.tags.filter((t) => t.origin === "user").map((t) => t.name);
   const suggested = d.tags.filter((t) => t.origin === "ai" && t.status === "suggested");
+  const aiConfirmed = d.tags.filter((t) => t.origin === "ai" && t.status === "confirmed");
   const canRender = d.file_ext === "md";
 
   return (
@@ -194,19 +210,80 @@ export default function DocDetailPage() {
               </Button>
             </Form>
           </Card>
-          {suggested.length > 0 && (
-            <Card title="AI 建议标签（M3 起生成）">
-              {suggested.map((t) => <Tag key={t.tag_id}>{t.name}</Tag>)}
+          {d.summary && (
+            <Card title="AI 摘要" size="small">
+              <Typography.Paragraph style={{ margin: 0 }}>{d.summary}</Typography.Paragraph>
+            </Card>
+          )}
+          {(suggested.length > 0 || aiConfirmed.length > 0) && (
+            <Card title="AI 标签（FR-104 双轨）" size="small">
+              {suggested.map((t) => (
+                <Space key={t.tag_id} style={{ marginInlineEnd: 12, marginBottom: 8 }}>
+                  <Tag color="processing">{t.name}</Tag>
+                  <Button
+                    size="small"
+                    loading={resolveSuggestion.isPending}
+                    onClick={() => resolveSuggestion.mutate({ tagId: t.tag_id, accept: true })}
+                  >
+                    确认
+                  </Button>
+                  <Button
+                    size="small" danger
+                    loading={resolveSuggestion.isPending}
+                    onClick={() => resolveSuggestion.mutate({ tagId: t.tag_id, accept: false })}
+                  >
+                    拒绝
+                  </Button>
+                </Space>
+              ))}
+              {aiConfirmed.length > 0 && (
+                <div style={{ marginTop: suggested.length > 0 ? 8 : 0 }}>
+                  <Typography.Text type="secondary" style={{ marginInlineEnd: 8 }}>
+                    已确认：
+                  </Typography.Text>
+                  {aiConfirmed.map((t) => <Tag key={t.tag_id} color="blue">{t.name}</Tag>)}
+                </div>
+              )}
             </Card>
           )}
           <Card title="摄取阶段">
             <Descriptions column={1} size="small">
-              {/* embed 三态：ok / offline / unconfigured / failed:…（M2 终审补） */}
-              {["parse", "chunk", "fts", "embed"].map((s) => (
-                <Descriptions.Item key={s} label={s}>
-                  {stages[s] ?? "—"}
-                </Descriptions.Item>
-              ))}
+              {["parse", "chunk", "fts", "embed", "tag", "summary"].map((s) => {
+                const v = stages[s] ?? "—";
+                const soft = ["embed", "tag", "summary"].includes(s);
+                const retryable =
+                  soft && (v === "offline" || v === "unconfigured" || v.startsWith("failed:"));
+                return (
+                  <Descriptions.Item key={s} label={s}>
+                    <Space wrap>
+                      {/* failed: 摘要可达 300 字符——必须可换行，否则撑爆 span=8 列 */}
+                      <Typography.Text
+                        type={v.startsWith("failed:") ? "danger" : undefined}
+                        style={{ wordBreak: "break-word" }}
+                      >
+                        {v}
+                      </Typography.Text>
+                      {retryable && (
+                        <Button
+                          size="small"
+                          onClick={() =>
+                            api
+                              .retryIngest(id, s as "embed" | "tag" | "summary")
+                              .then(() => {
+                                message.info(`已从 ${s} 阶段重新入队`);
+                                qc.invalidateQueries({ queryKey: ["document", id] });
+                                qc.invalidateQueries({ queryKey: ["jobs"] });
+                              })
+                              .catch((e) => message.error(String(e)))
+                          }
+                        >
+                          从此阶段重试
+                        </Button>
+                      )}
+                    </Space>
+                  </Descriptions.Item>
+                );
+              })}
             </Descriptions>
           </Card>
         </Space>

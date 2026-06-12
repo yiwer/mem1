@@ -149,7 +149,23 @@ pub async fn list_ingest_jobs(
         .map_err(err)
 }
 
+/// 重试摄取。from_stage 缺省 = 全量重跑；"embed"/"tag"/"summary" = 按阶段重试（M3）。
 #[tauri::command]
-pub async fn retry_ingest(state: State<'_, AppState>, doc_id: i64) -> CmdResult<()> {
-    pipeline::retry(&state.core.db, doc_id).map_err(err)
+pub async fn retry_ingest(
+    state: State<'_, AppState>,
+    doc_id: i64,
+    from_stage: Option<String>,
+) -> CmdResult<()> {
+    pipeline::retry_from(&state.core.db, doc_id, from_stage.as_deref()).map_err(err)
+}
+
+/// AI 建议标签裁决（FR-104 用户路径）。返回 false = 建议行已不存在（陈旧 UI）。
+#[tauri::command]
+pub async fn resolve_tag_suggestion(
+    state: State<'_, AppState>,
+    doc_id: i64,
+    tag_id: i64,
+    accept: bool,
+) -> CmdResult<bool> {
+    tags::user_resolve_suggestion(&state.core.db, doc_id, tag_id, accept).map_err(err)
 }

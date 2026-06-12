@@ -1,11 +1,12 @@
 import { Layout, Menu } from "antd";
 import {
-  DatabaseOutlined, FileSearchOutlined, SettingOutlined, ToolOutlined,
+  CommentOutlined, DatabaseOutlined, FileSearchOutlined, SettingOutlined, ToolOutlined,
 } from "@ant-design/icons";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import Library from "./pages/Library";
 import DocDetailPage from "./pages/DocDetail";
 import SearchPage from "./pages/Search";
+import QaPage from "./pages/Qa";
 import TasksPage from "./pages/Tasks";
 import SettingsPage from "./pages/Settings";
 
@@ -26,6 +27,7 @@ export default function App() {
           items={[
             { key: "/library", icon: <DatabaseOutlined />, label: "资料库" },
             { key: "/search", icon: <FileSearchOutlined />, label: "搜索" },
+            { key: "/qa", icon: <CommentOutlined />, label: "问答" },
             { key: "/tasks", icon: <ToolOutlined />, label: "任务中心" },
             { key: "/settings", icon: <SettingOutlined />, label: "设置" },
           ]}
@@ -37,6 +39,7 @@ export default function App() {
           <Route path="/library" element={<Library />} />
           <Route path="/doc/:id" element={<DocDetailPage />} />
           <Route path="/search" element={<SearchPage />} />
+          <Route path="/qa" element={<QaPage />} />
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
