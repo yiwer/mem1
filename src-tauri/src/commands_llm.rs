@@ -2,7 +2,6 @@ use crate::AppState;
 use mem1_core::ingest::{pipeline, reembed};
 use mem1_core::jobs;
 use mem1_core::llm::connectivity::{test_provider, ConnectivityReport};
-use mem1_core::llm::query_cache::QueryCache;
 use mem1_core::llm::{router, LlmError, LlmTask};
 use mem1_core::search::fts::SearchFilters;
 use mem1_core::search::hybrid::{self, SearchMode, SearchOutput};
@@ -10,19 +9,12 @@ use mem1_core::settings::{
     dashscope_preset, deepseek_preset, ModelBinding, ProviderConfig, TaskModels,
 };
 use serde::Serialize;
-use std::sync::OnceLock;
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
-}
-
-/// 查询向量 LRU：进程级单例（§7.4 容量 256）
-fn query_cache() -> &'static QueryCache {
-    static C: OnceLock<QueryCache> = OnceLock::new();
-    C.get_or_init(|| QueryCache::new(256))
 }
 
 #[derive(Serialize)]
@@ -262,7 +254,7 @@ pub async fn search_docs(
                 router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?
             };
             let cache_key = format!("{}|{q}", resolved.model);
-            if let Some(v) = query_cache().get(&cache_key) {
+            if let Some(v) = core.query_cache.get(&cache_key) {
                 return Ok(v);
             }
             let v = core
@@ -271,7 +263,7 @@ pub async fn search_docs(
                 .into_iter()
                 .next()
                 .ok_or_else(|| LlmError::Decode("空向量".into()))?;
-            query_cache().put(cache_key, v.clone());
+            core.query_cache.put(cache_key, v.clone());
             Ok(v)
         };
         hybrid::search(

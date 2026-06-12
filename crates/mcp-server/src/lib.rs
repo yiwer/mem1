@@ -218,6 +218,7 @@ impl Mem1Server {
                 }
             }
             // 查询向量化闭包（与 rag 同款：独立 resolve，失败→内部降级关键词）
+            // LRU 键 = 模型|查询（防跨模型串缓存，§7.4）——M5-3 起三消费方共享 AppCore 缓存
             let embed = |q: &str| -> std::result::Result<Vec<f32>, mem1_core::llm::LlmError> {
                 let r = {
                     let settings = core.settings.lock().unwrap();
@@ -227,10 +228,18 @@ impl Mem1Server {
                         mem1_core::llm::LlmTask::Embed,
                     )?
                 };
-                let v = core.llm.embed(&r, &[q.to_string()])?;
-                v.into_iter()
+                let key = format!("{}|{q}", r.model);
+                if let Some(v) = core.query_cache.get(&key) {
+                    return Ok(v);
+                }
+                let v = core
+                    .llm
+                    .embed(&r, &[q.to_string()])?
+                    .into_iter()
                     .next()
-                    .ok_or_else(|| mem1_core::llm::LlmError::Decode("空向量".into()))
+                    .ok_or_else(|| mem1_core::llm::LlmError::Decode("空向量".into()))?;
+                core.query_cache.put(key, v.clone());
+                Ok(v)
             };
             let out = mem1_core::search::hybrid::search(
                 &core.db,

@@ -157,15 +157,24 @@ pub fn answer_stream(
     };
 
     // 查询向量化闭包：embed 绑定独立 resolve；失败 → fused_top_chunks 内部降级关键词。
-    // 有意未接 search_docs 的查询向量 LRU（其为命令层进程单例，core 不可达）——
-    // 重复提问会重复付 embed 调用；M5 统一记账/缓存口径时一并上提 AppCore（评审裁决）
+    // LRU 键 = 模型|查询（防跨模型串缓存，§7.4）——M5-3 起三消费方共享 AppCore 缓存
     let embed = |q: &str| -> std::result::Result<Vec<f32>, crate::llm::LlmError> {
         let r = {
             let settings = core.settings.lock().unwrap();
             router::resolve(&settings, core.secrets.as_ref(), LlmTask::Embed)?
         };
-        let v = core.llm.embed(&r, &[q.to_string()])?;
-        v.into_iter().next().ok_or_else(|| crate::llm::LlmError::Decode("空向量".into()))
+        let key = format!("{}|{q}", r.model);
+        if let Some(v) = core.query_cache.get(&key) {
+            return Ok(v);
+        }
+        let v = core
+            .llm
+            .embed(&r, &[q.to_string()])?
+            .into_iter()
+            .next()
+            .ok_or_else(|| crate::llm::LlmError::Decode("空向量".into()))?;
+        core.query_cache.put(key, v.clone());
+        Ok(v)
     };
 
     let (hits, degraded) = hybrid::fused_top_chunks(
