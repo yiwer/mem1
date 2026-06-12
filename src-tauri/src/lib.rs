@@ -92,7 +92,7 @@ fn ensure_mcp_token(core: &mem1_core::app::AppCore) -> anyhow::Result<String> {
 ///
 /// 并发重启窗口（评审备忘）：runtime 存入发生在 spawn 任务内，连续两次重启时
 /// 后者 take() 可能取到 None——败方 bind 失败写下的 mcp_error 会与胜方 running
-/// 并存（无服务泄漏，仅 UI 混淆）；代际守卫（gen 字段）已关闭「败方 take None」
+/// 并存（无服务泄漏，仅 UI 混淆）；代际守卫（generation 字段）已关闭「败方 take None」
 /// 窗口的 watcher 误清路径；UI pending 态已挡双击。
 pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
     let state: tauri::State<AppState> = app.state();
