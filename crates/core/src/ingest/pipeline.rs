@@ -204,18 +204,32 @@ fn run_soft_stage(
 /// 终态集中聚合：任一软阶段 offline / failed:* → partial；否则 ready
 /// （unconfigured 与 ok 同级——用户未启用不视为降级，M2 口径）。
 /// from_stage 部分重跑也调用本函数：跳过阶段的历史标记同样参与聚合。
+/// 读 stages + 算 + 写 status 必须在**同一个写闭包**内（write actor 串行化原子段）：
+/// 拆开的 read→write 与 reembed::fix_doc_marks 并发时会基于陈旧快照写状态，
+/// 产生静默错标（ready/partial 颠倒且逃出补全谓词）——评审实证，勿拆。
 fn finalize_status(db: &Db, doc_id: i64) -> Result<()> {
-    let stages: String = db.read(move |c| {
-        Ok(c.query_row("SELECT stages FROM documents WHERE id=?1", [doc_id], |r| r.get(0))?)
-    })?;
-    let v: serde_json::Value = serde_json::from_str(&stages).unwrap_or_else(|_| serde_json::json!({}));
-    let degraded = ["embed", "tag", "summary"].iter().any(|s| {
-        v[*s].as_str().is_some_and(|m| {
-            // 前缀从常量派生（trim_end 去掉尾空格）——改 FAILED_PREFIX 此处不会失配
-            m == embed_marker::OFFLINE || m.starts_with(embed_marker::FAILED_PREFIX.trim_end())
-        })
-    });
-    set_status(db, doc_id, if degraded { "partial" } else { "ready" })
+    db.write(move |c| {
+        let stages: String =
+            c.query_row("SELECT stages FROM documents WHERE id=?1", [doc_id], |r| r.get(0))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&stages).unwrap_or_else(|_| serde_json::json!({}));
+        let degraded = ["embed", "tag", "summary"].iter().any(|s| {
+            v[*s].as_str().is_some_and(|m| {
+                // 前缀从常量派生（trim_end 去掉尾空格）——改 FAILED_PREFIX 此处不会失配
+                m == embed_marker::OFFLINE
+                    || m.starts_with(embed_marker::FAILED_PREFIX.trim_end())
+            })
+        });
+        c.execute(
+            "UPDATE documents SET status=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![
+                doc_id,
+                if degraded { "partial" } else { "ready" },
+                jobs::now_ms()
+            ],
+        )?;
+        Ok(())
+    })
 }
 
 fn stage_parse(db: &Db, data: &DataDir, doc_id: i64) -> Result<String> {
