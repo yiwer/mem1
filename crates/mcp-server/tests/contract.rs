@@ -179,3 +179,46 @@ async fn search_knowledge_clamps_topk_and_filters_sources() {
     c.cancel().await.ok();
     ct.cancel();
 }
+
+/// 未知标签名 → 空结果而非静默不过滤（评审 I1 回归）：
+/// 调用方请求了标签约束，返回全库结果是误导。
+#[tokio::test(flavor = "multi_thread")]
+async fn search_knowledge_unknown_tag_returns_empty_not_unfiltered() {
+    let (_d, core, port, ct) = start_with_workers().await;
+    let c = client(port).await;
+    // 先归档一篇可命中的文档（不带任何标签确认）
+    let msgs = serde_json::json!([
+        {"id": "m1", "role": "user", "content": "未知标签过滤验证内容", "timestamp": "2026-06-12T10:00:00Z"}
+    ]);
+    let r = c.call_tool(call_save("sess-T", msgs)).await.unwrap();
+    assert!(r.is_error != Some(true));
+    let doc_id = {
+        let text = r.content.first().and_then(|x| x.raw.as_text()).map(|t| t.text.clone()).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["document_id"].as_i64().unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let status: String = core.db.read(move |c| {
+            Ok(c.query_row("SELECT status FROM documents WHERE id=?1", [doc_id], |r| r.get(0))?)
+        }).unwrap();
+        if status == "ready" { break; }
+        assert!(std::time::Instant::now() < deadline, "等待摄取超时: {status}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let args: serde_json::Map<String, serde_json::Value> = serde_json::from_value(
+        serde_json::json!({"query": "未知 标签", "filters": {"tags": ["不存在的标签"]}}),
+    )
+    .unwrap();
+    let res = c
+        .call_tool(CallToolRequestParams::new("search_knowledge").with_arguments(args))
+        .await
+        .unwrap();
+    let text = res.content.first().and_then(|x| x.raw.as_text()).map(|t| t.text.clone()).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["results"].as_array().unwrap().len(), 0,
+        "未知标签必须空结果，不得回退为全库: {v}"
+    );
+    c.cancel().await.ok();
+    ct.cancel();
+}

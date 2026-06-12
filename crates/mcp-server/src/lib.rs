@@ -78,12 +78,13 @@ struct SaveConversationOutput {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 struct SearchFiltersIn {
-    /// ISO 日期（含当日，按上传时间维度）
+    /// ISO 日期（含当日，按上传时间维度）。边界为 **UTC 午夜**——非 UTC 时区
+    /// 在临近午夜归档的文档可能落到相邻 UTC 日（评审注记，P0 接受）
     #[serde(default)]
     date_from: Option<String>,
     #[serde(default)]
     date_to: Option<String>,
-    /// 标签名过滤（P0 仅取第一个可解析的标签）
+    /// 标签名过滤（P0 仅取第一个；仅匹配已确认标签；名称不存在 → 返回空结果）
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -125,6 +126,9 @@ struct SearchHit {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 struct SearchKnowledgeOutput {
     results: Vec<SearchHit>,
+    /// 语义层不可用（离线/未配置）时为 true——此时 score 为 bm25（越小越相关），
+    /// 否则为 RRF 融合分（越大越相关）；跨次调用不可比（§10.3 超集字段，评审修复）
+    degraded_to_keyword: bool,
     /// P0 恒空（P1 记忆系统）
     memories: Vec<serde_json::Value>,
 }
@@ -193,14 +197,25 @@ impl Mem1Server {
             if let Some(d) = fin.date_to.as_deref().and_then(iso_date_to_ms) {
                 filters.date_to_ms = Some(d + 86_400_000 - 1);
             }
-            // tags：解析第一个已知标签名（P0 口径）
+            // tags：解析第一个标签名（P0 口径）。名称不存在 → 返回空结果而非
+            // 静默不过滤——调用方（LLM）请求了约束，给它全库结果是误导（评审修复 I1）
             if let Some(name) = fin.tags.first() {
                 let name = name.clone();
                 use rusqlite::OptionalExtension as _;
-                filters.tag_id = core.db.read(move |c| {
+                let tag_id: Option<i64> = core.db.read(move |c| {
                     Ok(c.query_row("SELECT id FROM tags WHERE name=?1", [name], |r| r.get(0))
                         .optional()?)
                 })?;
+                match tag_id {
+                    Some(id) => filters.tag_id = Some(id),
+                    None => {
+                        return Ok(SearchKnowledgeOutput {
+                            results: vec![],
+                            degraded_to_keyword: false,
+                            memories: vec![],
+                        });
+                    }
+                }
             }
             // 查询向量化闭包（与 rag 同款：独立 resolve，失败→内部降级关键词）
             let embed = |q: &str| -> std::result::Result<Vec<f32>, mem1_core::llm::LlmError> {
@@ -226,6 +241,7 @@ impl Mem1Server {
                 &filters,
                 top_k,
             )?;
+            let degraded = out.degraded_to_keyword;
             let results = out
                 .groups
                 .into_iter()
@@ -241,7 +257,7 @@ impl Mem1Server {
                 })
                 .collect();
             let _ = p.include_memories; // P1
-            Ok(SearchKnowledgeOutput { results, memories: vec![] })
+            Ok(SearchKnowledgeOutput { results, degraded_to_keyword: degraded, memories: vec![] })
         })
         .await
         .map_err(|e| ErrorData::internal_error(format!("检索任务异常: {e}"), None))?
