@@ -385,7 +385,7 @@ function RuntimeCard() {
 
 export default function SettingsPage() {
   return (
-    <Space direction="vertical" size="large" style={{ width: "100%", maxWidth: 980 }}>
+    <Space orientation="vertical" size="large" style={{ width: "100%", maxWidth: 980 }}>
       <Typography.Title level={4}>设置</Typography.Title>
       <ProviderCard />
       <TaskModelsCard />
