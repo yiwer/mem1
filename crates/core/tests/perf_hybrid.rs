@@ -85,7 +85,8 @@ fn hybrid_local_path_p95_under_300ms() {
         assert!(!out.groups.is_empty());
     }
     times.sort_unstable();
-    let p95 = times[(times.len() * 95 / 100).min(times.len() - 1)];
+    // P95 = 升序第 ceil(0.95n) 个（n=40 → 下标 37）；截断除法会偏到 P97.5（评审修复）
+    let p95 = times[(times.len() * 95).div_ceil(100).saturating_sub(1)];
     println!("hybrid 本地路径 times(ms)={times:?} p95={p95}ms");
     assert!(p95 < 300, "M2 出口：本地检索 P95 必须 < 300ms，实测 {p95}ms");
 }
