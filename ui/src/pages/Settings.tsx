@@ -411,10 +411,11 @@ function PrivacyCard() {
   const offlineMutation = useMutation({
     mutationFn: (v: boolean) => api.setOffline(v),
     onSuccess: (r, v) => {
+      // paused 链路 M2 未启用（设计 §11.3），resumed_jobs 常为 0——仅非零时提及（终审修复）
       void message.info(
         v
           ? "已离线：停用一切外发调用（浏览与关键词检索不受影响）"
-          : `已恢复在线：续跑 ${r.resumed_jobs} 个任务、补全 ${r.reenqueued_docs} 篇文档向量`,
+          : `已恢复在线：${r.resumed_jobs > 0 ? `续跑 ${r.resumed_jobs} 个任务、` : ""}补全 ${r.reenqueued_docs} 篇文档向量`,
       );
       void qc.invalidateQueries();
     },

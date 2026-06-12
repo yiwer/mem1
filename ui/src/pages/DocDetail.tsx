@@ -201,7 +201,8 @@ export default function DocDetailPage() {
           )}
           <Card title="摄取阶段">
             <Descriptions column={1} size="small">
-              {["parse", "chunk", "fts"].map((s) => (
+              {/* embed 三态：ok / offline / unconfigured / failed:…（M2 终审补） */}
+              {["parse", "chunk", "fts", "embed"].map((s) => (
                 <Descriptions.Item key={s} label={s}>
                   {stages[s] ?? "—"}
                 </Descriptions.Item>
