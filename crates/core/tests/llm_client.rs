@@ -248,6 +248,29 @@ async fn chat_stream_delivers_deltas_and_records_usage() {
     assert_eq!(n, 1, "流式 usage 应落账一次");
 }
 
+/// CRLF 行尾回归锚（评审 M2）：SSE 规范允许 \r\n——BufRead::lines 会剥 \r，
+/// 若未来有人把 lines() 换成手工 split('\n')，此测试会暴露 "...}\r" 解析失败。
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_stream_tolerates_crlf_line_endings() {
+    let (dir, db, server, resolved) = setup_chat().await;
+    let _ = dir;
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"答案 [S1]\"},\"finish_reason\":null}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n"
+    );
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let full = tokio::task::spawn_blocking(move || {
+        let client = mem1_core::llm::client::LlmClient::new(db).unwrap();
+        client.chat_stream(&resolved, "qa", &[], None, &mut |_| true).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(full, "答案 [S1]");
+}
+
 /// 消费方中止（回调返回 false）：立即停读并返回已累积文本，不报错。
 #[tokio::test(flavor = "multi_thread")]
 async fn chat_stream_abort_via_callback_returns_partial() {

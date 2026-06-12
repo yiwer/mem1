@@ -245,7 +245,9 @@ struct StreamDelta {
 impl LlmClient {
     /// SSE 流式对话（M3 问答主路径）。on_delta 返回 false 表示消费方已断开
     /// （如 UI Channel 失效）→ 立即停读，返回已累积文本（Ok，非错误）。
-    /// 超时口径：流式整体预算 300s（按请求覆盖 client 默认 60s——长答案不被掐断）；
+    /// 超时口径：300s 为**每次读取的空闲上限**（reqwest blocking 每次 read 重新起算，
+    /// 按请求覆盖 client 默认 60s）——非整体预算：provider 持续吐字节就不超时，
+    /// 长答案不被掐断；服务端完全停顿 300s 才判超时 → Network 错误（评审实证口径）；
     /// 状态码错误仍走 send_with_retry（重试发生在读流之前，无分片重复风险）。
     /// usage：请求 include_usage；provider 不回传时仅 warn 不记账（M5 统一精确化）。
     pub fn chat_stream(
