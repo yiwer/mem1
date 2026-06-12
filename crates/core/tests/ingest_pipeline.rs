@@ -1,40 +1,54 @@
+use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::db::{documents, Db};
 use mem1_core::ingest::pipeline::{self, UploadResult};
-use mem1_core::jobs::runner::JobRunner;
-use mem1_core::paths::DataDir;
+use mem1_core::secrets::MemorySecretStore;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// 无 worker 的裸环境：job 上传后必然停在 queued，便于竞态断言不 flake。
-struct BareEnv {
-    _dir: tempfile::TempDir,
-    data: DataDir,
-    db: Db,
-}
-
+/// 有 worker 的完整 AppCore（在线 + 无 embed 绑定）
 struct Env {
     _dir: tempfile::TempDir,
-    data: DataDir,
-    db: Db,
-    /// 仅为 RAII 持有：Env drop 时 JobRunner::drop 停机 worker
-    _runner: JobRunner,
+    core: Arc<AppCore>,
+}
+
+/// 无 worker 的裸环境（job 上传后必然停在 queued，便于竞态断言不 flake）
+struct BareEnv {
+    _dir: tempfile::TempDir,
+    core: Arc<AppCore>,
 }
 
 fn start_env() -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let data = DataDir::init(dir.path().join("data")).unwrap();
-    let db = Db::open(&data.db_path()).unwrap();
-    let mut runner = JobRunner::new(db.clone(), Duration::from_millis(5));
-    runner.backoff = |_| 0;
-    runner.register("ingest", pipeline::ingest_handler(data.clone()));
-    runner.start(2);
-    Env { _dir: dir, data, db, _runner: runner }
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _none) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        jobs.backoff = |_| 0;
+        // 在线 + 无 embed 绑定（unconfigured→ready 口径，M1 断言不变）
+        jobs.register("ingest", pipeline::ingest_handler(core.clone()));
+    }
+    core.start_workers(2);
+    Env { _dir: dir, core }
 }
 
 fn bare_env() -> BareEnv {
     let dir = tempfile::tempdir().unwrap();
-    let data = DataDir::init(dir.path().join("data")).unwrap();
-    let db = Db::open(&data.db_path()).unwrap();
-    BareEnv { _dir: dir, data, db }
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _none) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    // 注册 handler 但不启动 worker——job 停在 queued
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        jobs.register("ingest", pipeline::ingest_handler(core.clone()));
+    }
+    BareEnv { _dir: dir, core }
 }
 
 fn wait_status(db: &Db, id: i64, expect: &str) {
@@ -89,23 +103,26 @@ fn upload_md_goes_through_pipeline_to_ready_and_searchable() {
         "笔记.md",
         "# 向量检索笔记\n\n混合检索结合关键词与语义相似度。\n\n第二段说明分块策略。",
     );
-    let outcomes = pipeline::upload_files(&env.db, &env.data, &[src]);
+    let outcomes = pipeline::upload_files(&env.core.db, &env.core.data, &[src]);
     assert_eq!(outcomes.len(), 1);
     let UploadResult::Queued { doc_id } = outcomes[0].result else {
         panic!("应入队: {:?}", outcomes[0].result)
     };
 
-    wait_status(&env.db, doc_id, "ready");
-    let doc = documents::get(&env.db, doc_id).unwrap();
+    wait_status(&env.core.db, doc_id, "ready");
+    let doc = documents::get(&env.core.db, doc_id).unwrap();
     assert_eq!(doc.title, "向量检索笔记", "md 标题应回填");
     assert!(doc.text.unwrap().contains("混合检索"));
     let stages: serde_json::Value = serde_json::from_str(&doc.stages).unwrap();
     assert_eq!(stages["parse"], "ok");
     assert_eq!(stages["chunk"], "ok");
     assert_eq!(stages["fts"], "ok");
+    // 未配置 embed 绑定 → unconfigured 标记，但 status 仍 ready（口径：全局约定）
+    assert_eq!(stages["embed"], "unconfigured");
 
     // chunks 落库且 FTS 可命中（jieba 词级）
     let hit: i64 = env
+        .core
         .db
         .read(|c| {
             Ok(c.query_row(
@@ -123,11 +140,11 @@ fn upload_md_goes_through_pipeline_to_ready_and_searchable() {
 fn duplicate_upload_is_skipped_with_existing_id() {
     let env = start_env();
     let src = write_md(env._dir.path(), "a.md", "内容相同");
-    let first = pipeline::upload_files(&env.db, &env.data, std::slice::from_ref(&src));
+    let first = pipeline::upload_files(&env.core.db, &env.core.data, std::slice::from_ref(&src));
     let UploadResult::Queued { doc_id } = first[0].result else { panic!() };
 
     let src2 = write_md(env._dir.path(), "改名同内容.md", "内容相同");
-    let second = pipeline::upload_files(&env.db, &env.data, &[src2]);
+    let second = pipeline::upload_files(&env.core.db, &env.core.data, &[src2]);
     match second[0].result {
         UploadResult::Duplicate { existing_doc_id } => assert_eq!(existing_doc_id, doc_id),
         ref other => panic!("应判重: {other:?}"),
@@ -140,7 +157,7 @@ fn unsupported_extension_is_rejected_upfront() {
     let env = start_env();
     let p = env._dir.path().join("x.exe");
     std::fs::write(&p, "bin").unwrap();
-    let out = pipeline::upload_files(&env.db, &env.data, &[p]);
+    let out = pipeline::upload_files(&env.core.db, &env.core.data, &[p]);
     assert!(matches!(out[0].result, UploadResult::Error { .. }));
     drop(env);
 }
@@ -150,18 +167,18 @@ fn corrupt_pdf_ends_failed_with_stage_error() {
     let env = start_env();
     let p = env._dir.path().join("bad.pdf");
     std::fs::write(&p, "%PDF-1.4 garbage").unwrap();
-    let out = pipeline::upload_files(&env.db, &env.data, &[p]);
+    let out = pipeline::upload_files(&env.core.db, &env.core.data, &[p]);
     let UploadResult::Queued { doc_id } = out[0].result else { panic!() };
 
     // 先等 doc status=failed（可能是任何一次重试失败后）
-    wait_status(&env.db, doc_id, "failed");
+    wait_status(&env.core.db, doc_id, "failed");
     // 再等 job 进入终态（succeeded/failed），确保所有重试已耗尽，
     // 避免在中间窗口看到 failed 就读 stages 而下一次重试把状态拉回 processing
-    wait_job_terminal(&env.db, doc_id);
+    wait_job_terminal(&env.core.db, doc_id);
     // 最终 doc 状态必须是 failed（job 耗尽后文档停在 failed）
-    wait_status(&env.db, doc_id, "failed");
+    wait_status(&env.core.db, doc_id, "failed");
 
-    let doc = documents::get(&env.db, doc_id).unwrap();
+    let doc = documents::get(&env.core.db, doc_id).unwrap();
     let stages: serde_json::Value = serde_json::from_str(&doc.stages).unwrap();
     let parse_err = stages["parse"].as_str().unwrap();
     assert!(parse_err.starts_with("failed:"), "{parse_err}");
@@ -172,17 +189,18 @@ fn corrupt_pdf_ends_failed_with_stage_error() {
 fn reingest_replaces_chunks_idempotently() {
     let env = start_env();
     let src = write_md(env._dir.path(), "r.md", "第一版内容。");
-    let out = pipeline::upload_files(&env.db, &env.data, &[src]);
+    let out = pipeline::upload_files(&env.core.db, &env.core.data, &[src]);
     let UploadResult::Queued { doc_id } = out[0].result else { panic!() };
-    wait_status(&env.db, doc_id, "ready");
+    wait_status(&env.core.db, doc_id, "ready");
     // 等原 job 终态：doc=ready 与 job=succeeded 之间存在微窗口，
     // 若此刻 retry 会被活跃 job 守卫 no-op，测试将退化为假通过
-    wait_job_terminal(&env.db, doc_id);
+    wait_job_terminal(&env.core.db, doc_id);
 
     // 重试（全量重跑）不产生重复 chunks
-    pipeline::retry(&env.db, doc_id).unwrap();
-    wait_status(&env.db, doc_id, "ready");
+    pipeline::retry(&env.core.db, doc_id).unwrap();
+    wait_status(&env.core.db, doc_id, "ready");
     let n: i64 = env
+        .core
         .db
         .read(|c| {
             Ok(c.query_row("SELECT count(*) FROM chunks WHERE doc_id=?1", [doc_id], |r| {
@@ -199,11 +217,12 @@ fn retry_while_job_active_is_noop() {
     // 不启动 worker，job 必然停在 queued——消除竞态 flake
     let env = bare_env();
     let src = write_md(env._dir.path(), "n.md", "防抖内容。");
-    let out = pipeline::upload_files(&env.db, &env.data, &[src]);
+    let out = pipeline::upload_files(&env.core.db, &env.core.data, &[src]);
     let UploadResult::Queued { doc_id } = out[0].result else { panic!() };
     // 立即 retry（首个 job 必然仍 queued）——不应产生第二个 job
-    pipeline::retry(&env.db, doc_id).unwrap();
+    pipeline::retry(&env.core.db, doc_id).unwrap();
     let n: i64 = env
+        .core
         .db
         .read(move |c| {
             Ok(c.query_row(

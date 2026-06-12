@@ -94,3 +94,28 @@ export const STATUS_LABEL: Record<string, { text: string; color: string }> = {
   partial: { text: "部分成功", color: "warning" },
   failed: { text: "失败", color: "error" },
 };
+
+// ── M2 types ─────────────────────────────────────────────────────────────────
+
+export interface ProviderView {
+  name: string; base_url: string; model: string; no_embedding: boolean; has_key: boolean;
+}
+export interface ModelBinding { provider: string; model: string }
+export interface TaskModels {
+  qa: ModelBinding | null; summary: ModelBinding | null;
+  tagging: ModelBinding | null; embed: ModelBinding | null;
+}
+export interface SettingsOverview {
+  offline: boolean; embedding_dim: number; task_models: TaskModels; providers: ProviderView[];
+}
+export interface ConnectivityReport {
+  chat_ok: boolean; chat_error: string | null;
+  embed_ok: boolean | null; embed_dim: number | null; embed_error: string | null;
+}
+export interface OfflineToggleResult { offline: boolean; resumed_jobs: number; reenqueued_docs: number }
+export interface ReembedEstimate { chunks: number; est_tokens: number }
+export interface PrivacyRow {
+  task: string; provider: string | null; base_url: string | null; payload_desc: string;
+}
+export type SearchMode = "keyword" | "semantic" | "hybrid";
+export interface SearchOutput { groups: DocGroup[]; degraded_to_keyword: boolean }

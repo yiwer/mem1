@@ -7,6 +7,20 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
+/// 进程级注册 sqlite-vec（此后每个新连接自动加载 vec0 模块）。
+/// 幂等：OnceLock 保证只注册一次。选型与 KNN 语法已经 2026-06-12 探针实证
+/// （sqlite-vec 0.1.9 + libsqlite3-sys 0.28 与 rusqlite 0.31 links 配套）。
+fn register_sqlite_vec() {
+    use std::sync::OnceLock;
+    static REG: OnceLock<()> = OnceLock::new();
+    REG.get_or_init(|| unsafe {
+        #[allow(clippy::missing_transmute_annotations)]
+        libsqlite3_sys::sqlite3_auto_extension(Some(std::mem::transmute(
+            sqlite_vec::sqlite3_vec_init as *const (),
+        )));
+    });
+}
+
 /// 打开（必要时创建）写连接：设置 pragma 并执行迁移。
 /// 整个应用只允许存在一条写连接（技术设计 §5.5 单写多读）。
 pub fn open_write_conn(path: &Path) -> Result<Connection> {
@@ -42,6 +56,7 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        register_sqlite_vec();
         let mut wconn = open_write_conn(path)?; // 含 pragma 与迁移
         let (write_tx, write_rx) = mpsc::channel::<WriteJob>();
         std::thread::Builder::new()

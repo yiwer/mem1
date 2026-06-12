@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Alert, Card, Empty, Input, Select, Space, Tag, Typography } from "antd";
+import { Alert, Card, Empty, Input, Segmented, Select, Space, Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { Snippet } from "../api/types";
+import type { SearchMode, Snippet } from "../api/types";
 import { SOURCE_LABEL } from "../api/types";
 
 const IN_TAURI = isTauri();
@@ -36,10 +36,11 @@ export default function SearchPage() {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
   const [sources, setSources] = useState<string[]>([]);
+  const [mode, setMode] = useState<SearchMode>("hybrid");
 
   const q = useQuery({
-    queryKey: ["search", submitted, sources],
-    queryFn: () => api.searchFts(submitted, { sources, date_dim: "uploaded" }),
+    queryKey: ["search", mode, submitted, sources],
+    queryFn: () => api.searchDocs(submitted, mode, { sources, date_dim: "uploaded" }),
     enabled: IN_TAURI && submitted.trim().length > 0,
   });
 
@@ -48,6 +49,15 @@ export default function SearchPage() {
       <Typography.Title level={4} style={{ margin: 0 }}>
         搜索
       </Typography.Title>
+      <Segmented
+        options={[
+          { label: "混合", value: "hybrid" },
+          { label: "关键词", value: "keyword" },
+          { label: "语义", value: "semantic" },
+        ]}
+        value={mode}
+        onChange={(v) => setMode(v as SearchMode)}
+      />
       <Space.Compact style={{ width: "100%" }}>
         <Select
           mode="multiple"
@@ -59,7 +69,7 @@ export default function SearchPage() {
           onChange={setSources}
         />
         <Input.Search
-          placeholder="关键词检索（中文按词匹配；语义/问答检索 M2/M3 上线）"
+          placeholder="关键词/语义检索（中文按词匹配，混合模式兼顾语义近义）"
           enterButton="搜索"
           size="large"
           value={query}
@@ -71,11 +81,18 @@ export default function SearchPage() {
       {q.isError && (
         <Alert type="error" message={`搜索出错：${String(q.error)}`} showIcon />
       )}
-      {q.data?.[0]?.fallback_or && (
+      {q.data?.degraded_to_keyword && (
+        <Alert
+          type="warning"
+          showIcon
+          message="语义检索暂不可用（离线/未配置），已降级为关键词检索。"
+        />
+      )}
+      {q.data?.groups?.[0]?.fallback_or && (
         <Typography.Text type="warning">精确匹配无结果，已放宽为任一词命中。</Typography.Text>
       )}
-      {q.data?.length === 0 && <Empty description="无命中" />}
-      {(q.data ?? []).map((g) => (
+      {q.data?.groups?.length === 0 && <Empty description="无命中" />}
+      {(q.data?.groups ?? []).map((g) => (
         <Card
           key={g.doc_id}
           size="small"
@@ -91,6 +108,7 @@ export default function SearchPage() {
             </Space>
           }
         >
+          {/* score 语义注释：keyword=bm25（越小越相关），semantic/hybrid=RRF（越大越相关），不展示原始分 */}
           <Highlighted s={g.best.snippet} />
         </Card>
       ))}

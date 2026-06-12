@@ -1,7 +1,8 @@
 mod commands;
+mod commands_llm;
 
 use mem1_core::app::{AppCore, InitOptions};
-use mem1_core::ingest::pipeline;
+use mem1_core::ingest::{pipeline, reembed};
 use mem1_core::paths::DataDir;
 use std::sync::Arc;
 use tauri::{Emitter, State};
@@ -71,7 +72,8 @@ pub fn run() {
             let handle = app.handle().clone();
             {
                 let mut jobs = core.jobs.lock().unwrap();
-                jobs.register("ingest", pipeline::ingest_handler(core.data.clone()));
+                jobs.register("ingest", pipeline::ingest_handler(core.clone()));
+                jobs.register("reembed", reembed::reembed_handler(core.clone()));
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));
@@ -89,9 +91,20 @@ pub fn run() {
             commands::set_document_meta,
             commands::set_user_tags,
             commands::list_all_tags,
-            commands::search_fts,
             commands::list_ingest_jobs,
-            commands::retry_ingest
+            commands::retry_ingest,
+            commands_llm::get_settings_overview,
+            commands_llm::save_provider,
+            commands_llm::delete_provider,
+            commands_llm::apply_preset,
+            commands_llm::test_provider_connectivity,
+            commands_llm::set_task_models,
+            commands_llm::set_embedding_dim,
+            commands_llm::set_offline,
+            commands_llm::estimate_reembed,
+            commands_llm::start_reembed,
+            commands_llm::search_docs,
+            commands_llm::privacy_manifest,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
