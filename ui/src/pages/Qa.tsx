@@ -72,11 +72,16 @@ function AnswerBody({ m, onJump }: { m: QaMsg; onJump: (s: QaSource) => void }) 
       remarkPlugins={[remarkGfm]}
       components={{
         p: ({ children }) => {
-          const { nodes, hasCitation } = renderCitations(children, m.sources, onJump);
-          // 成段且无任何 [S#]、又不是「（推断）」自标的——加灰色推断标识
+          const { nodes } = renderCitations(children, m.sources, onJump);
+          // 成段且无任何 [S#]、又不是「（推断）」自标的——加灰色推断标识。
+          // 判定基于递归全文（extractText）而非 walk 的 hasCitation：粗体/斜体
+          // 包裹的 [S1] 不会变 chip（取舍②），但绝不能因此误标「模型推断」
+          //（评审 I-1：误标会反转 FR-304 信任信号）
           const plain = extractText(children);
           const inferred =
-            !hasCitation && plain.trim().length > 0 && !plain.trimStart().startsWith("（推断）");
+            !/\[S\d+\]/.test(plain) &&
+            plain.trim().length > 0 &&
+            !plain.trimStart().startsWith("（推断）");
           return (
             <Typography.Paragraph>
               {nodes}

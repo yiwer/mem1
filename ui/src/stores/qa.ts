@@ -37,6 +37,8 @@ export const useQaStore = create<QaState>((set, get) => ({
     // 仅更新最后一条 assistant 消息
     const patch = (f: (m: QaMsg) => QaMsg) =>
       set((s) => {
+        // 流在 reset() 之后才送达事件的护栏（评审 M-1）：空列表直接丢弃
+        if (s.messages.length === 0) return {};
         const ms = s.messages.slice();
         ms[ms.length - 1] = f(ms[ms.length - 1]);
         return { messages: ms };
