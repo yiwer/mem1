@@ -104,6 +104,8 @@ impl Mem1Server {
         let r = tokio::task::spawn_blocking(move || archive::upsert_conversation(&db, req))
             .await
             .map_err(|e| ErrorData::internal_error(format!("归档任务异常: {e}"), None))?
+            // P0 简化（评审注记）：upsert 错误绝大多数是 ensure! 校验类；罕见的
+            // DB/内部错误也并入 invalid_params 上报（anyhow downcast 区分不值当）
             .map_err(|e| ErrorData::invalid_params(format!("{e:#}"), None))?;
         Ok(Json(SaveConversationOutput {
             archived: true,

@@ -94,7 +94,10 @@ async fn save_conversation_parses_rfc3339_and_tolerates_bad_ts() {
     ct.cancel();
 }
 
-/// 入参违约（缺 messages）→ is_error 工具错误而非连接级失败。
+/// 入参违约（空 messages）→ 协议级错误而非 panic/断连。
+/// rmcp 1.7 实证（评审钉定）：handler 返回 Err(ErrorData) 恒走 JSON-RPC 协议错误
+/// （call_tool 返回 Err），不会变成 Ok(is_error=true)——升级 rmcp 时若此断言失败，
+/// 说明错误通道语义变了，需同步审视客户端兼容性。
 #[tokio::test(flavor = "multi_thread")]
 async fn save_conversation_validation_error_is_tool_error() {
     let (_d, _core, port, ct) = start_with_workers().await;
@@ -106,14 +109,8 @@ async fn save_conversation_validation_error_is_tool_error() {
     let r = c
         .call_tool(CallToolRequestParams::new("save_conversation").with_arguments(args))
         .await;
-    // rmcp 对 handler Err 的封装：is_error=true 或 Err——两者都接受，但必须不是 panic/断连
-    match r {
-        Ok(res) => assert_eq!(res.is_error, Some(true), "{res:?}"),
-        Err(e) => {
-            let s = e.to_string();
-            assert!(s.contains("messages") || !s.is_empty());
-        }
-    }
+    let e = r.expect_err("空 messages 应为协议级错误（rmcp 1.7 语义）");
+    assert!(!e.to_string().is_empty());
     c.cancel().await.ok();
     ct.cancel();
 }
