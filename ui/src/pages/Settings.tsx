@@ -387,6 +387,67 @@ function VectorIndexCard() {
   );
 }
 
+// ── 隐私面板 + 离线开关（FR-604）────────────────────────────────────────────
+
+function PrivacyCard() {
+  const { message } = AntApp.useApp();
+  const qc = useQueryClient();
+  const ov = useQuery({ queryKey: ["settings"], queryFn: api.getSettingsOverview, enabled: IN_TAURI });
+  const manifest = useQuery({ queryKey: ["privacy"], queryFn: api.privacyManifest, enabled: IN_TAURI });
+
+  const offlineMutation = useMutation({
+    mutationFn: (v: boolean) => api.setOffline(v),
+    onSuccess: (r, v) => {
+      void message.info(
+        v
+          ? "已离线：停用一切外发调用（浏览与关键词检索不受影响）"
+          : `已恢复在线：续跑 ${r.resumed_jobs} 个任务、补全 ${r.reenqueued_docs} 篇文档向量`,
+      );
+      void qc.invalidateQueries();
+    },
+    onError: (e) => { void message.error(String(e)); },
+  });
+
+  return (
+    <Card title="隐私与离线（FR-604）">
+      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+        <Space>
+          <Typography.Text strong>全局离线模式</Typography.Text>
+          <Switch
+            checked={ov.data?.offline ?? false}
+            loading={offlineMutation.isPending}
+            onChange={(v) => { offlineMutation.mutate(v); }}
+          />
+          <Typography.Text type="secondary">
+            开启后语义/混合检索与摄取向量化暂停，恢复后自动补全
+          </Typography.Text>
+        </Space>
+        <Typography.Text strong>数据外发清单（实时来自任务映射）</Typography.Text>
+        <Table<{ task: string; provider: string | null; base_url: string | null; payload_desc: string }>
+          rowKey="task"
+          size="small"
+          pagination={false}
+          dataSource={manifest.data ?? []}
+          locale={{ emptyText: "未配置任何外发任务——完全本地运行" }}
+          columns={[
+            { title: "任务", dataIndex: "task" },
+            {
+              title: "Provider",
+              dataIndex: "provider",
+              render: (v: string | null) => v ?? <Tag>未配置（不外发）</Tag>,
+            },
+            { title: "端点", dataIndex: "base_url", ellipsis: true, render: (v: string | null) => v ?? "—" },
+            { title: "外发内容", dataIndex: "payload_desc" },
+          ]}
+        />
+        <Typography.Text type="secondary">
+          除上述 LLM 调用外，应用不与任何网络服务通信；原件、目录结构与未涉及内容绝不上传（NFR-1）。
+        </Typography.Text>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 运行状态卡（M0 既有卡迁移封装）──────────────────────────────────────────
 
 function RuntimeCard() {
@@ -435,6 +496,7 @@ export default function SettingsPage() {
       <ProviderCard />
       <TaskModelsCard />
       <VectorIndexCard />
+      <PrivacyCard />
       <RuntimeCard />
     </Space>
   );

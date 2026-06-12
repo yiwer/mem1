@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DocDetail, DocFilters, DocGroup, DocPage, IngestJobRow,
+  ConnectivityReport, DateDim, DocDetail, DocFilters, DocPage, IngestJobRow,
   ModelBinding, OfflineToggleResult, PrivacyRow, ReembedEstimate, SearchFilters,
   SearchMode, SearchOutput, SettingsOverview, TagCount, TaskModels, UploadOutcome,
 } from "./types";
@@ -14,11 +14,6 @@ export const api = {
     invoke<void>("set_document_meta", { id, title, contentDate, note }),
   setUserTags: (id: number, tagNames: string[]) => invoke<void>("set_user_tags", { id, tagNames }),
   listAllTags: () => invoke<TagCount[]>("list_all_tags"),
-  // NOTE: searchFts wraps the M1 search_fts command. That Rust command was removed in M2-9.
-  // Calling this at runtime will error, but it keeps the M1 Search.tsx compiling until M2-11
-  // replaces it with searchDocs. Do NOT delete this wrapper before M2-11.
-  searchFts: (query: string, filters: SearchFilters) =>
-    invoke<DocGroup[]>("search_fts", { query, filters }),
   listIngestJobs: (limit: number) => invoke<IngestJobRow[]>("list_ingest_jobs", { limit }),
   retryIngest: (docId: number) => invoke<void>("retry_ingest", { docId }),
 
