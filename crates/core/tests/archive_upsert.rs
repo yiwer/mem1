@@ -53,6 +53,7 @@ fn archiving_three_times_yields_one_conversation_no_dup_messages() {
     assert_eq!((convs, msgs), (1, 2));
     assert!(r1.reingest_enqueued, "首次归档应入队重摄取");
     assert!(!r2.reingest_enqueued, "零新消息不得重复摄取");
+    assert!(!r3.reingest_enqueued, "第三次归档零新消息不得重复摄取");
 }
 
 /// 增量合并：第二次带 1 条新消息 → 只插新；seq 连续；transcript 重渲染覆写 text。
