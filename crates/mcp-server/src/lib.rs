@@ -332,9 +332,13 @@ async fn auth_middleware(
     Ok(next.run(req).await)
 }
 
-/// 启动 server。绑定失败（端口占用）→ Err 直接可见（FR-201 端口冲突口径）。
-/// 返回实际端口（port=0 时取系统分配——测试用）。
-pub async fn serve(deps: McpDeps, port: u16, ct: CancellationToken) -> anyhow::Result<u16> {
+/// 启动 server。绑定失败 → Err；成功返回 (实际端口, server task 句柄)。
+/// 句柄 resolve = server 退出（优雅取消 → Ok(())；异常 → Err）——宿主用于健康回写（M4 备忘兑现）。
+pub async fn serve(
+    deps: McpDeps,
+    port: u16,
+    ct: CancellationToken,
+) -> anyhow::Result<(u16, tokio::task::JoinHandle<anyhow::Result<()>>)> {
     let core = deps.core;
     let svc: StreamableHttpService<Mem1Server, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(Mem1Server::new(core.clone())),
@@ -350,15 +354,13 @@ pub async fn serve(deps: McpDeps, port: u16, ct: CancellationToken) -> anyhow::R
         .map_err(|e| anyhow::anyhow!("MCP 端口 {port} 绑定失败（可能被占用）: {e}"))?;
     let actual = listener.local_addr()?.port();
     tracing::info!(port = actual, "MCP server 已启动");
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router)
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, router)
             .with_graceful_shutdown(async move { ct.cancelled_owned().await })
             .await
-        {
-            tracing::error!("MCP server 退出异常: {e:#}");
-        }
+            .map_err(|e| anyhow::anyhow!("MCP server 异常退出: {e}"))
     });
-    Ok(actual)
+    Ok((actual, handle))
 }
 
 // ── parse_rfc3339_ms ─────────────────────────────────────────────────────────

@@ -133,7 +133,7 @@ function SourceCards({ sources, onJump }: { sources: QaSource[]; onJump: (s: QaS
 
 export default function QaPage() {
   const nav = useNavigate();
-  const { messages, asking, ask } = useQaStore();
+  const { messages, asking, ask, stop } = useQaStore();
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -204,6 +204,11 @@ export default function QaPage() {
         >
           提问
         </Button>
+        {asking && (
+          <Button danger onClick={() => void stop()}>
+            停止
+          </Button>
+        )}
       </Space.Compact>
     </Space>
   );

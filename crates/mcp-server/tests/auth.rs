@@ -12,7 +12,7 @@ async fn start() -> (tempfile::TempDir, u16, CancellationToken) {
     )
     .unwrap();
     let ct = CancellationToken::new();
-    let port = mem1_mcp_server::serve(
+    let (port, _handle) = mem1_mcp_server::serve(
         mem1_mcp_server::McpDeps { core, token: "tok-fixed-for-test".into() },
         0,
         ct.clone(),
@@ -91,4 +91,22 @@ async fn wrong_token_401_bad_origin_403_good_passes() {
     assert!(err.is_err(), "端口占用必须显式失败");
 
     ct.cancel();
+}
+
+/// ct.cancel 后 server task 应在限时内优雅退出（健康回写依赖此契约）。
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_resolves_server_handle_gracefully() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _n) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    ).unwrap();
+    let ct = CancellationToken::new();
+    let (_port, handle) = mem1_mcp_server::serve(
+        mem1_mcp_server::McpDeps { core, token: "t".into() }, 0, ct.clone(),
+    ).await.unwrap();
+    ct.cancel();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    assert!(matches!(r, Ok(Ok(Ok(())))), "优雅退出应 resolve Ok: {r:?}");
 }

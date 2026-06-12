@@ -25,7 +25,7 @@ async fn start_with_workers() -> (tempfile::TempDir, Arc<AppCore>, u16, Cancella
     }
     core.start_workers(2);
     let ct = CancellationToken::new();
-    let port = mem1_mcp_server::serve(
+    let (port, _handle) = mem1_mcp_server::serve(
         mem1_mcp_server::McpDeps { core: core.clone(), token: TOKEN.into() },
         0,
         ct.clone(),

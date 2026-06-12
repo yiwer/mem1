@@ -16,6 +16,7 @@ interface QaState {
   messages: QaMsg[];
   asking: boolean;
   ask: (question: string) => Promise<void>;
+  stop: () => Promise<void>;
   reset: () => void;
 }
 
@@ -24,6 +25,20 @@ export const useQaStore = create<QaState>((set, get) => ({
   messages: [],
   asking: false,
   reset: () => set({ messages: [], asking: false }),
+  stop: async () => {
+    try {
+      await api.qaAbort();
+    } catch {
+      // 中止失败不打断收尾——本地状态照常落定
+    }
+    set((s) => {
+      if (s.messages.length === 0) return { asking: false };
+      const ms = s.messages.slice();
+      const last = ms[ms.length - 1];
+      ms[ms.length - 1] = { ...last, pending: false, error: last.text ? null : "已停止" };
+      return { messages: ms, asking: false };
+    });
+  },
   ask: async (question: string) => {
     if (get().asking || !question.trim()) return;
     set((s) => ({

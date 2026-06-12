@@ -41,6 +41,7 @@ export const api = {
 
   // ── M5 commands ─────────────────────────────────────────────────────────────
   usageStats: (days: number | null) => invoke<UsageSummary>("usage_stats", { days }),
+  qaAbort: () => invoke<void>("qa_abort"),
 
   // ── M4 commands ─────────────────────────────────────────────────────────────
   mcpOverview: () => invoke<McpOverview>("mcp_overview"),
