@@ -120,13 +120,15 @@ pub async fn list_ingest_jobs(
         .core
         .db
         .read(move |c| {
-            // LEFT JOIN + json_extract 一次取齐，避免 N+1 标题查询（评审修复）
+            // LEFT JOIN + json_extract 一次取齐，避免 N+1 标题查询（评审修复）。
+            // 含 reembed：设置页「重建任务已入队（任务中心可见）」承诺由此兑现，
+            // reembed 行无 doc_id，UI 文档列显示「—」（M2-9 评审裁决）
             let mut stmt = c.prepare(
                 "SELECT j.id, json_extract(j.payload, '$.doc_id'), d.title,
                         j.status, j.attempts, j.error, j.updated_at
                  FROM jobs j
                  LEFT JOIN documents d ON d.id = json_extract(j.payload, '$.doc_id')
-                 WHERE j.kind = 'ingest'
+                 WHERE j.kind IN ('ingest', 'reembed')
                  ORDER BY j.id DESC LIMIT ?1",
             )?;
             let rows = stmt
