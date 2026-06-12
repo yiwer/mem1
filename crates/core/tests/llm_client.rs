@@ -189,6 +189,92 @@ async fn chat_once_returns_content() {
     assert_eq!(out, "pong");
 }
 
+// ─── chat_stream helpers & tests ──────────────────────────────────────────────
+
+async fn setup_chat() -> (tempfile::TempDir, Db, MockServer, Resolved) {
+    let server = MockServer::start().await;
+    let (dir, db) = open_db();
+    let r = resolved(&server.uri());
+    (dir, db, server, r)
+}
+
+/// SSE 流式：分片回调逐段到达、最终拼接一致、usage 落账。
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_stream_delivers_deltas_and_records_usage() {
+    let (dir, db, server, resolved) = setup_chat().await;
+    let _ = dir;
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"答\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"案 [S1]\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_raw(sse, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    let db2 = db.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let client = mem1_core::llm::client::LlmClient::new(db2).unwrap();
+        let mut got: Vec<String> = vec![];
+        let full = client
+            .chat_stream(
+                &resolved,
+                "qa",
+                &[mem1_core::llm::ChatMessage { role: "user".into(), content: "问".into() }],
+                Some(0.2),
+                &mut |d| {
+                    got.push(d.to_string());
+                    true
+                },
+            )
+            .unwrap();
+        (got, full)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.0, vec!["答".to_string(), "案 [S1]".to_string()]);
+    assert_eq!(out.1, "答案 [S1]");
+    let n: i64 = db
+        .read(|c| Ok(c.query_row(
+            "SELECT count(*) FROM llm_usage WHERE task='qa' AND prompt_tokens=7 AND completion_tokens=3",
+            [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(n, 1, "流式 usage 应落账一次");
+}
+
+/// 消费方中止（回调返回 false）：立即停读并返回已累积文本，不报错。
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_stream_abort_via_callback_returns_partial() {
+    let (dir, db, server, resolved) = setup_chat().await;
+    let _ = dir;
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"第二段\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let full = tokio::task::spawn_blocking(move || {
+        let client = mem1_core::llm::client::LlmClient::new(db).unwrap();
+        client
+            .chat_stream(&resolved, "qa", &[], None, &mut |_| false)
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(full, "第一段", "首个分片后中止");
+}
+
+// ─── existing connectivity test ───────────────────────────────────────────────
+
 #[tokio::test]
 async fn connectivity_reports_chat_and_embed() {
     use mem1_core::llm::connectivity::test_provider;
