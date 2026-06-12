@@ -123,6 +123,12 @@ async fn embed_failure_is_partial_not_failed() {
         assert_eq!(st["parse"], "ok");
         assert_eq!(st["fts"], "ok", "FTS 必须可用（部分成功语义）");
         assert!(st["embed"].as_str().unwrap().starts_with("failed:"));
+        // Fix 2 回归：瞬态失败的 partial 文档必须被 reenqueue 捞回（mock server 仍 500，仅断言入队数）
+        assert_eq!(
+            pipeline::reenqueue_pending_embeds(&env.core.db).unwrap(),
+            1,
+            "瞬态失败（failed: 前缀 partial）应被 reenqueue 捞回"
+        );
     })
     .await
     .unwrap();
@@ -155,6 +161,95 @@ fn unconfigured_embed_stays_ready_with_marker() {
         pipeline::reenqueue_pending_embeds(&env.core.db).unwrap(),
         1,
         "unconfigured 文档也在补全范围内"
+    );
+}
+
+/// 锁定原子性：chunk 阶段失败时旧向量必须存活（评审修复回归锚）。
+#[test]
+fn chunk_failure_preserves_old_vectors() {
+    use mem1_core::search::vector::VectorIndex as _;
+    let env = start(None, false);
+    let id = upload_md(&env, "atom.md", "原始内容足够分块。");
+    wait_status(&env, id, "ready");
+
+    // 手工建索引并给现有 chunk 上向量（模拟曾 ready 带向量）
+    env.core.vec_index.ensure_ready(4).unwrap();
+    let chunk_ids: Vec<i64> = env
+        .core
+        .db
+        .read(move |c| {
+            let mut stmt = c.prepare("SELECT id FROM chunks WHERE doc_id=?1")?;
+            let v = stmt.query_map([id], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(v)
+        })
+        .unwrap();
+    let items: Vec<(i64, Vec<f32>)> =
+        chunk_ids.iter().map(|cid| (*cid, vec![1.0f32, 0.0, 0.0, 0.0])).collect();
+    env.core.vec_index.upsert_doc(id, &items).unwrap();
+    assert!(env.core.vec_index.count().unwrap() >= 1);
+
+    // 破坏附件使 parse 产出空文本 → chunk 阶段失败（绕过 parse 失败路径）
+    // 空 md 文件 parse 成功但 text 为空 → stage_chunk ensure 失败
+    let rel = mem1_core::db::documents::get(&env.core.db, id).unwrap().attachment_path.unwrap();
+    std::fs::write(env.core.data.root().join(&rel), "").unwrap();
+
+    // 等当前 job 进入终态后再 retry，避免活跃 job 守卫 no-op
+    {
+        // 轮询 job 终态（复用 ingest_pipeline 模式）
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status: Option<String> = env.core.db
+                .read(|c| {
+                    use rusqlite::OptionalExtension;
+                    Ok(c.query_row(
+                        "SELECT status FROM jobs WHERE kind='ingest'
+                         AND json_extract(payload,'$.doc_id')=?1
+                         ORDER BY id DESC LIMIT 1",
+                        [id],
+                        |r| r.get(0),
+                    ).optional()?)
+                })
+                .unwrap();
+            if matches!(status.as_deref(), Some("succeeded") | Some("failed")) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待首次 job 终态超时，当前 {:?}", status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    mem1_core::ingest::pipeline::retry(&env.core.db, id).unwrap();
+    wait_status(&env, id, "failed");
+    // 等 job 终态防重试窗口
+    {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status: Option<String> = env.core.db
+                .read(|c| {
+                    use rusqlite::OptionalExtension;
+                    Ok(c.query_row(
+                        "SELECT status FROM jobs WHERE kind='ingest'
+                         AND json_extract(payload,'$.doc_id')=?1
+                         ORDER BY id DESC LIMIT 1",
+                        [id],
+                        |r| r.get(0),
+                    ).optional()?)
+                })
+                .unwrap();
+            if matches!(status.as_deref(), Some("succeeded") | Some("failed")) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待 retry job 终态超时，当前 {:?}", status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    assert!(
+        env.core.vec_index.count().unwrap() >= 1,
+        "chunk 失败时旧向量必须存活（原子性契约）"
     );
 }
 

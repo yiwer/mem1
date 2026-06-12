@@ -8,6 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use crate::search::vector::VectorIndex as _;
 
+/// embed 阶段标记常量——reenqueue 谓词与生成处必须字面同步，集中定义防失配
+pub mod embed_marker {
+    pub const OK: &str = "ok";
+    pub const OFFLINE: &str = "offline";
+    pub const UNCONFIGURED: &str = "unconfigured";
+    pub const FAILED_PREFIX: &str = "failed: ";
+    pub fn failed(msg: &str) -> String {
+        format!("{FAILED_PREFIX}{msg}")
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct UploadOutcome {
     pub file: String,
@@ -138,9 +149,6 @@ fn run_ingest(db: &Db, data: &DataDir, doc_id: i64, core: &crate::app::AppCore) 
         }
         Err(e) => return fail_stage(db, doc_id, "parse", e),
     };
-    // 防孤儿向量（M2-5 评审契约）：趁旧 chunk 行尚在先清本文档向量，
-    // 再让 stage_chunk 替换 chunks——缩块重摄取不再泄漏
-    let _ = core.vec_index.delete_doc(doc_id);
     // —— chunk ——
     if let Err(e) = stage_chunk(db, doc_id, &text) {
         return fail_stage(db, doc_id, "chunk", e);
@@ -155,19 +163,19 @@ fn run_ingest(db: &Db, data: &DataDir, doc_id: i64, core: &crate::app::AppCore) 
     // —— embed（M2：非致命；离线/未配置走 partial/ready 标记）——
     match stage_embed(core, doc_id) {
         Ok(()) => {
-            set_stage(db, doc_id, "embed", "ok")?;
+            set_stage(db, doc_id, "embed", embed_marker::OK)?;
         }
         Err(e) => {
             // 三态口径（全局约定）：offline=临时故障→partial；
             // unconfigured=用户选择→ready 不降级；其余失败→partial
             let (marker, status) = match e.downcast_ref::<crate::llm::LlmError>() {
-                Some(crate::llm::LlmError::Offline) => ("offline".to_string(), "partial"),
+                Some(crate::llm::LlmError::Offline) => (embed_marker::OFFLINE.to_string(), "partial"),
                 Some(crate::llm::LlmError::MissingBinding(_)) => {
-                    ("unconfigured".to_string(), "ready")
+                    (embed_marker::UNCONFIGURED.to_string(), "ready")
                 }
                 _ => {
                     let msg: String = format!("{e:#}").chars().take(300).collect();
-                    (format!("failed: {msg}"), "partial")
+                    (embed_marker::failed(&msg), "partial")
                 }
             };
             set_stage(db, doc_id, "embed", &marker)?;
@@ -210,6 +218,25 @@ fn stage_chunk(db: &Db, doc_id: i64, text: &str) -> Result<()> {
     anyhow::ensure!(!pieces.is_empty(), "正文为空，无可索引内容");
     db.write(move |c| {
         let tx = c.transaction()?;
+        // 防孤儿向量（M2-5 契约）+ 原子性（M2-6 评审修复）：
+        // 在同一事务内先清旧向量再换 chunks——事务失败整体回滚，
+        // 旧向量与旧 chunk 同存亡，不再出现「向量已删而 chunk 尚在」半完成态。
+        let vec_table_exists: i64 = tx.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='vec_chunks'",
+            [],
+            |r| r.get(0),
+        )?;
+        if vec_table_exists > 0 {
+            let old_ids: Vec<i64> = {
+                let mut stmt = tx.prepare("SELECT id FROM chunks WHERE doc_id = ?1")?;
+                stmt.query_map([doc_id], |r| r.get(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            let mut del = tx.prepare("DELETE FROM vec_chunks WHERE chunk_id = ?1")?;
+            for id in &old_ids {
+                del.execute([id])?;
+            }
+        }
         tx.execute("DELETE FROM chunks WHERE doc_id = ?1", [doc_id])?;
         {
             let mut stmt = tx.prepare(
@@ -299,15 +326,21 @@ fn stage_embed(core: &crate::app::AppCore, doc_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// 离线/未配置期间落 partial 的文档批量重新入队（恢复在线/完成配置后调用，§11.3 实装口径）。
+/// 离线/未配置/瞬态失败期间落 partial 的文档批量重新入队（恢复在线/完成配置后调用，§11.3 实装口径）。
+/// 覆盖三类缺漏：离线、未配置、瞬态失败（failed: 前缀的 partial）——retry 幂等且有活跃守卫，扩大范围无害。
 pub fn reenqueue_pending_embeds(db: &Db) -> Result<usize> {
-    let pending: Vec<i64> = db.read(|c| {
+    let offline_marker = embed_marker::OFFLINE;
+    let unconfigured_marker = embed_marker::UNCONFIGURED;
+    let failed_prefix_pattern = format!("{}%", embed_marker::FAILED_PREFIX);
+    let pending: Vec<i64> = db.read(move |c| {
         let mut stmt = c.prepare(
             "SELECT id FROM documents
-             WHERE json_extract(stages, '$.embed') IN ('offline', 'unconfigured')",
+             WHERE json_extract(stages, '$.embed') IN (?1, ?2)
+                OR (status = 'partial'
+                    AND json_extract(stages, '$.embed') LIKE ?3)",
         )?;
         let v = stmt
-            .query_map([], |r| r.get(0))?
+            .query_map(rusqlite::params![offline_marker, unconfigured_marker, failed_prefix_pattern], |r| r.get(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(v)
     })?;
