@@ -131,7 +131,9 @@ pub enum QaEvent {
 /// 流式问答编排（§8.1）。事件序：Sources → Delta* → (Done | Error)。
 /// 配置类失败（离线/未绑定 qa）以 Error 事件呈现并返回 Ok——
 /// UI 在对话流里展示，不走 invoke 错误通道（口径：单一呈现路径）。
-/// on_event 返回 false（消费方断开）→ 尽快中止。
+/// on_event 返回 false → 尽快中止。注意：Tauri Channel 消费方在 webview
+/// 刷新/导航后 send 仍 Ok（事件循环静默丢弃，评审实证）——false 实际只在
+/// app 退出等通道真失效时出现，不能依赖它做页面级取消。
 /// 问题长度护栏：上下文有 6000 预算，问题本身也不该无界（极端长问题徒增 token 成本）
 const QUESTION_CHAR_CAP: usize = 2_000;
 
