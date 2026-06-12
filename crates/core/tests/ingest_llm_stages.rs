@@ -1,0 +1,139 @@
+use mem1_core::app::{AppCore, InitOptions};
+use mem1_core::db::{documents, tags};
+use mem1_core::secrets::MemorySecretStore;
+use mem1_core::settings::{ModelBinding, ProviderConfig};
+use std::sync::Arc;
+
+/// chat 端点返回固定 body 的环境；tagging/summary 绑定指向 mock，embed 不绑定。
+async fn env(tag_resp: &str, sum_resp: &str) -> (tempfile::TempDir, Arc<AppCore>, wiremock::MockServer) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _none) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    let server = wiremock::MockServer::start().await;
+    // chat_once 非流式：按请求体里的提示词区分 tag/summary 响应
+    let mk = |content: &str| serde_json::json!({
+        "choices": [{ "message": { "content": content } }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+    });
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("主题标签"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(mk(tag_resp)))
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("摘要"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(mk(sum_resp)))
+        .mount(&server)
+        .await;
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.providers.push(ProviderConfig {
+            name: "mock".into(), base_url: server.uri(), model: "m".into(),
+            api_key_ref: "provider/mock".into(), no_embedding: true,
+        });
+        s.task_models.tagging = Some(ModelBinding { provider: "mock".into(), model: "m".into() });
+        s.task_models.summary = Some(ModelBinding { provider: "mock".into(), model: "m".into() });
+    }
+    core.secrets.set("provider/mock", "k").unwrap();
+    {
+        let mut jobs = core.jobs.lock().unwrap();
+        jobs.backoff = |_| 0;
+        jobs.register("ingest", mem1_core::ingest::pipeline::ingest_handler(core.clone()));
+    }
+    core.start_workers(2);
+    (dir, core, server)
+}
+
+fn upload_and_wait(core: &AppCore, dir: &std::path::Path, name: &str, content: &str) -> i64 {
+    use mem1_core::ingest::pipeline::{self, UploadResult};
+    let p = dir.join(name);
+    std::fs::write(&p, content).unwrap();
+    let out = pipeline::upload_files(&core.db, &core.data, &[p]);
+    let UploadResult::Queued { doc_id } = out[0].result else { panic!("{:?}", out[0].result) };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let d = documents::get(&core.db, doc_id).unwrap();
+        if d.status != "queued" && d.status != "processing" {
+            return doc_id;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待终态超时: {}", d.status);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tag_and_summary_stages_complete_to_ready() {
+    let (dir, core, _s) = env(r#"["知识管理","检索"]"#, "这是一段摘要。").await;
+    let doc_id = upload_and_wait(&core, dir.path(), "a.md", "# 知识管理\n\n检索与标签实践。");
+    let d = documents::get(&core.db, doc_id).unwrap();
+    assert_eq!(d.status, "ready");
+    let stages: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+    assert_eq!(stages["embed"], "unconfigured"); // 未绑定 embed：用户选择，不降级
+    assert_eq!(stages["tag"], "ok");
+    assert_eq!(stages["summary"], "ok");
+    assert_eq!(d.summary.as_deref(), Some("这是一段摘要。"));
+    let dt = tags::tags_of_doc(&core.db, doc_id).unwrap();
+    let suggested: Vec<&str> = dt.iter()
+        .filter(|t| t.origin == "ai" && t.status == "suggested")
+        .map(|t| t.name.as_str()).collect();
+    assert_eq!(suggested, vec!["检索", "知识管理"], "AI 建议应以 suggested 状态入库（按名排序）");
+}
+
+/// FR-104 不变量回归：摄取打标不得动用户标签。
+#[tokio::test(flavor = "multi_thread")]
+async fn tag_stage_never_touches_user_tags() {
+    let (dir, core, _s) = env(r#"["用户已有","新建议"]"#, "摘。").await;
+    // 先建文档（无 LLM 绑定时也会跑完）→ 设用户标签 → 重试触发 tag 阶段
+    let doc_id = upload_and_wait(&core, dir.path(), "b.md", "正文内容若干。");
+    tags::user_set_tags(&core.db, doc_id, &["用户已有".into()]).unwrap();
+    mem1_core::ingest::pipeline::retry(&core.db, doc_id).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let d = documents::get(&core.db, doc_id).unwrap();
+        let st: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+        if st["tag"] == "ok" { break; }
+        assert!(std::time::Instant::now() < deadline, "等待 tag 阶段超时: {}", d.stages);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let dt = tags::tags_of_doc(&core.db, doc_id).unwrap();
+    let user: Vec<&str> = dt.iter().filter(|t| t.origin == "user").map(|t| t.name.as_str()).collect();
+    assert_eq!(user, vec!["用户已有"], "用户标签集合必须零变化（FR-104）");
+    assert!(dt.iter().any(|t| t.origin == "ai" && t.name == "新建议" && t.status == "suggested"));
+    assert!(
+        !dt.iter().any(|t| t.origin == "ai" && t.name == "用户已有"),
+        "与用户标签同名的建议应被静默跳过"
+    );
+}
+
+/// tag 失败（LLM 回了不可解析内容）→ partial + failed 标记；summary 不受连坐继续跑。
+#[tokio::test(flavor = "multi_thread")]
+async fn tag_parse_failure_is_partial_and_summary_still_runs() {
+    let (dir, core, _s) = env("这不是 JSON", "摘要仍然成功。").await;
+    let doc_id = upload_and_wait(&core, dir.path(), "c.md", "正文。");
+    let d = documents::get(&core.db, doc_id).unwrap();
+    assert_eq!(d.status, "partial");
+    let stages: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+    assert!(stages["tag"].as_str().unwrap().starts_with("failed:"), "{}", d.stages);
+    assert_eq!(stages["summary"], "ok", "tag 失败不应阻断 summary");
+    assert_eq!(d.summary.as_deref(), Some("摘要仍然成功。"));
+}
+
+/// 离线 → tag/summary 标 offline + partial；reenqueue 谓词覆盖。
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_marks_tag_summary_and_reenqueue_covers() {
+    let (dir, core, _s) = env(r#"["x"]"#, "y").await;
+    core.settings.lock().unwrap().offline = true;
+    let doc_id = upload_and_wait(&core, dir.path(), "d.md", "内容。");
+    let d = documents::get(&core.db, doc_id).unwrap();
+    assert_eq!(d.status, "partial");
+    let stages: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+    assert_eq!(stages["tag"], "offline");
+    assert_eq!(stages["summary"], "offline");
+    core.settings.lock().unwrap().offline = false;
+    let n = mem1_core::ingest::pipeline::reenqueue_pending_embeds(&core.db).unwrap();
+    assert_eq!(n, 1, "离线文档应被补全谓词命中");
+}

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use crate::search::vector::VectorIndex as _;
 
-/// embed 阶段标记常量——reenqueue 谓词与生成处必须字面同步，集中定义防失配
+/// 非致命软阶段（embed/tag/summary）标记常量——M3 起三阶段共用本命名空间。
+/// reenqueue 谓词与生成处必须字面同步，集中定义防失配。
 pub mod embed_marker {
     pub const OK: &str = "ok";
     pub const OFFLINE: &str = "offline";
@@ -110,12 +111,21 @@ fn has_active_ingest_job(db: &Db, doc_id: i64) -> Result<bool> {
 
 /// 手动重试（M1 = 全量重跑；按阶段重试待 M2 非致命阶段出现后实装）。
 /// upload_one 创建新文档时必然无旧 job，无需活跃 job 守卫，仅 retry 需要。
+/// stages 在入队时同步清空：消除「旧 stages + queued 状态」组合——UI 或测试轮询
+/// 不会在 set_status("processing") 之前看到陈旧 stages，避免竞态窗口。
 pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
     if has_active_ingest_job(db, doc_id)? {
         // 已在排队/执行中，重复触发是 no-op（防状态抖动与重复全量摄取）
         return Ok(());
     }
-    set_status(db, doc_id, "queued")?;
+    // 原子：清 stages + set queued（同一 write actor 序列化）
+    db.write(move |c| {
+        c.execute(
+            "UPDATE documents SET stages='{}', status='queued', updated_at=?2 WHERE id=?1",
+            rusqlite::params![doc_id, jobs::now_ms()],
+        )?;
+        Ok(())
+    })?;
     jobs::enqueue(db, "ingest", &serde_json::json!({ "doc_id": doc_id }))?;
     Ok(())
 }
@@ -160,33 +170,58 @@ fn run_ingest(db: &Db, data: &DataDir, doc_id: i64, core: &crate::app::AppCore) 
     }
     set_stage(db, doc_id, "fts", "ok")?;
 
-    // —— embed（M2：非致命；离线/未配置走 partial/ready 标记）——
-    match stage_embed(core, doc_id) {
-        Ok(()) => {
-            set_stage(db, doc_id, "embed", embed_marker::OK)?;
-        }
+    // —— 软阶段（§6.1 非致命）：embed → tag → summary，三态口径见 run_soft_stage ——
+    let text_for_llm = text.clone();
+    run_soft_stage(db, doc_id, "embed", || stage_embed(core, doc_id))?;
+    run_soft_stage(db, doc_id, "tag", || stage_tag(core, doc_id, &text_for_llm))?;
+    run_soft_stage(db, doc_id, "summary", || stage_summary(core, doc_id, &text_for_llm))?;
+    finalize_status(db, doc_id)?;
+    tracing::info!(doc_id, "摄取完成");
+    Ok(())
+}
+
+/// 软阶段执行 + 三态标记（M2 口径推广）：Ok→ok；Offline→offline；
+/// MissingBinding→unconfigured（不降级）；其余→failed:<截断>。
+/// 返回 Ok(())——软阶段任何结果都不让 job 失败（job 级重试只为致命阶段保留）。
+fn run_soft_stage(
+    db: &Db,
+    doc_id: i64,
+    stage: &str,
+    f: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match f() {
+        Ok(()) => set_stage(db, doc_id, stage, embed_marker::OK),
         Err(e) => {
-            // 三态口径（全局约定）：offline=临时故障→partial；
-            // unconfigured=用户选择→ready 不降级；其余失败→partial
-            let (marker, status) = match e.downcast_ref::<crate::llm::LlmError>() {
-                Some(crate::llm::LlmError::Offline) => (embed_marker::OFFLINE.to_string(), "partial"),
+            let marker = match e.downcast_ref::<crate::llm::LlmError>() {
+                Some(crate::llm::LlmError::Offline) => embed_marker::OFFLINE.to_string(),
                 Some(crate::llm::LlmError::MissingBinding(_)) => {
-                    (embed_marker::UNCONFIGURED.to_string(), "ready")
+                    embed_marker::UNCONFIGURED.to_string()
                 }
                 _ => {
                     let msg: String = format!("{e:#}").chars().take(300).collect();
-                    (embed_marker::failed(&msg), "partial")
+                    embed_marker::failed(&msg)
                 }
             };
-            set_stage(db, doc_id, "embed", &marker)?;
-            set_status(db, doc_id, status)?;
-            tracing::warn!(doc_id, marker, "embed 阶段未完成（文档保持可检索）");
-            return Ok(()); // 非致命：job 正常结束，client 内已重试
+            tracing::warn!(doc_id, stage, marker, "软阶段未完成（文档保持可检索）");
+            set_stage(db, doc_id, stage, &marker)
         }
     }
-    set_status(db, doc_id, "ready")?;
-    tracing::info!(doc_id, "摄取完成");
-    Ok(())
+}
+
+/// 终态集中聚合：任一软阶段 offline / failed:* → partial；否则 ready
+/// （unconfigured 与 ok 同级——用户未启用不视为降级，M2 口径）。
+/// from_stage 部分重跑也调用本函数：跳过阶段的历史标记同样参与聚合。
+fn finalize_status(db: &Db, doc_id: i64) -> Result<()> {
+    let stages: String = db.read(move |c| {
+        Ok(c.query_row("SELECT stages FROM documents WHERE id=?1", [doc_id], |r| r.get(0))?)
+    })?;
+    let v: serde_json::Value = serde_json::from_str(&stages).unwrap_or_else(|_| serde_json::json!({}));
+    let degraded = ["embed", "tag", "summary"].iter().any(|s| {
+        v[*s].as_str().is_some_and(|m| {
+            m == embed_marker::OFFLINE || m.starts_with("failed:")
+        })
+    });
+    set_status(db, doc_id, if degraded { "partial" } else { "ready" })
 }
 
 fn stage_parse(db: &Db, data: &DataDir, doc_id: i64) -> Result<String> {
@@ -326,27 +361,147 @@ fn stage_embed(core: &crate::app::AppCore, doc_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// 离线/未配置/瞬态失败期间落 partial 的文档批量重新入队（恢复在线/完成配置后调用，§11.3 实装口径）。
-/// 覆盖三类缺漏：离线、未配置、瞬态失败（failed: 前缀的 partial）——retry 幂等且有活跃守卫，扩大范围无害。
+/// LLM 输入截断上限（控制成本；标签/摘要看头部即可）
+const LLM_INPUT_CHARS: usize = 3_000;
+
+fn head_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// tag 阶段（FR-105）：LLM 建议 ≤5 个标签 → ai_suggest_tags（FR-104 唯一 AI 入口）。
+fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> {
+    use crate::llm::{router, ChatMessage, LlmTask};
+    let resolved = {
+        let settings = core.settings.lock().unwrap();
+        router::resolve(&settings, core.secrets.as_ref(), LlmTask::Tagging)?
+    };
+    // 重跑前清除旧的 AI 建议（suggested/confirmed），保留 rejected（用户已明确拒绝的不复活）。
+    // 这保证重摄取产生全新的建议集，且不会与用户标签产生幽灵 AI 行（FR-104 不变量）。
+    core.db.write(move |c| {
+        c.execute(
+            "DELETE FROM doc_tags WHERE doc_id=?1 AND origin='ai' AND status != 'rejected'",
+            [doc_id],
+        )?;
+        Ok(())
+    })?;
+    let prompt = format!(
+        "从以下内容提取最多 5 个中文主题标签（每个 2~6 个字），只输出 JSON 字符串数组，\
+不要任何解释或代码块标记。\n\n内容：\n{}",
+        head_chars(text, LLM_INPUT_CHARS)
+    );
+    let raw = core.llm.chat_once(
+        &resolved, "tagging",
+        &[ChatMessage { role: "user".into(), content: prompt }],
+        Some(100),
+    )?;
+    let names = parse_tag_array(&raw)
+        .ok_or_else(|| anyhow::anyhow!("标签解析失败，模型输出: {}", head_chars(&raw, 120)))?;
+    anyhow::ensure!(!names.is_empty(), "模型未给出任何标签");
+    crate::db::tags::ai_suggest_tags(&core.db, doc_id, &names)?;
+    Ok(())
+}
+
+/// 模型输出解析：容忍 ```json 围栏与首尾噪声——取首个 '[' 到末个 ']' 之间解析。
+fn parse_tag_array(raw: &str) -> Option<Vec<String>> {
+    let s = raw.trim();
+    let start = s.find('[')?;
+    let end = s.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let names: Vec<String> = serde_json::from_str(&s[start..=end]).ok()?;
+    let cleaned: Vec<String> = names
+        .into_iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty() && n.chars().count() <= 12)
+        .take(5)
+        .collect();
+    Some(cleaned)
+}
+
+/// summary 阶段（FR-105）：≤150 字摘要 → documents.summary。
+fn stage_summary(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> {
+    use crate::llm::{router, ChatMessage, LlmTask};
+    let resolved = {
+        let settings = core.settings.lock().unwrap();
+        router::resolve(&settings, core.secrets.as_ref(), LlmTask::Summary)?
+    };
+    let prompt = format!(
+        "用中文为以下内容写一段不超过 150 字的摘要，直接输出摘要正文，不要任何前缀。\n\n内容：\n{}",
+        head_chars(text, LLM_INPUT_CHARS)
+    );
+    let summary = core.llm.chat_once(
+        &resolved, "summary",
+        &[ChatMessage { role: "user".into(), content: prompt }],
+        Some(300),
+    )?;
+    let summary = summary.trim().to_string();
+    anyhow::ensure!(!summary.is_empty(), "模型返回空摘要");
+    core.db.write(move |c| {
+        c.execute(
+            "UPDATE documents SET summary=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![doc_id, summary, jobs::now_ms()],
+        )?;
+        Ok(())
+    })
+}
+
+/// 软阶段（embed/tag/summary）离线/未配置/瞬态失败的文档批量补全（§11.3 实装口径，M3 扩展）。
+/// retry 为全量重跑且幂等（带活跃 job 守卫）；按最早缺失阶段 from_stage 重试以避免重复 embed 计费。
 pub fn reenqueue_pending_embeds(db: &Db) -> Result<usize> {
-    let offline_marker = embed_marker::OFFLINE;
-    let unconfigured_marker = embed_marker::UNCONFIGURED;
-    let failed_prefix_pattern = format!("{}%", embed_marker::FAILED_PREFIX);
-    let pending: Vec<i64> = db.read(move |c| {
+    #[derive(Debug)]
+    struct Pending {
+        doc_id: i64,
+        from: Option<String>,
+    }
+    let rows: Vec<Pending> = db.read(move |c| {
         let mut stmt = c.prepare(
-            "SELECT id FROM documents
-             WHERE json_extract(stages, '$.embed') IN (?1, ?2)
-                OR (status = 'partial'
-                    AND json_extract(stages, '$.embed') LIKE ?3)",
+            "SELECT id,
+                    json_extract(stages, '$.embed'),
+                    json_extract(stages, '$.tag'),
+                    json_extract(stages, '$.summary'),
+                    status
+             FROM documents",
         )?;
         let v = stmt
-            .query_map(rusqlite::params![offline_marker, unconfigured_marker, failed_prefix_pattern], |r| r.get(0))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(v)
+        let needs = |m: &Option<String>, status: &str| -> bool {
+            match m.as_deref() {
+                Some(x) if x == embed_marker::OFFLINE || x == embed_marker::UNCONFIGURED => true,
+                Some(x) if status == "partial" && x.starts_with("failed:") => true,
+                _ => false,
+            }
+        };
+        Ok(v.into_iter()
+            .filter_map(|(id, e, t, s, status)| {
+                // 最早缺失阶段决定 from_stage（embed 缺 → 从 embed；仅 tag/summary 缺 → 跳过 embed）
+                let from = if needs(&e, &status) {
+                    Some("embed")
+                } else if needs(&t, &status) {
+                    Some("tag")
+                } else if needs(&s, &status) {
+                    Some("summary")
+                } else {
+                    return None;
+                };
+                Some(Pending { doc_id: id, from: Some(from.unwrap().to_string()) })
+            })
+            .collect())
     })?;
     let mut n = 0;
-    for doc_id in pending {
-        retry(db, doc_id)?; // 含活跃 job 守卫
+    for p in rows {
+        // M3-5 改为 retry_from(p.from) 以省去重复 embed
+        let _ = p.from; // from 字段供 M3-5 使用，M3-4 暂用全量重跑
+        retry(db, p.doc_id)?; // 含活跃 job 守卫
         n += 1;
     }
     Ok(n)

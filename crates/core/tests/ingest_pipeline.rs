@@ -119,6 +119,8 @@ fn upload_md_goes_through_pipeline_to_ready_and_searchable() {
     assert_eq!(stages["fts"], "ok");
     // 未配置 embed 绑定 → unconfigured 标记，但 status 仍 ready（口径：全局约定）
     assert_eq!(stages["embed"], "unconfigured");
+    assert_eq!(stages["tag"], "unconfigured");
+    assert_eq!(stages["summary"], "unconfigured");
 
     // chunks 落库且 FTS 可命中（jieba 词级）
     let hit: i64 = env

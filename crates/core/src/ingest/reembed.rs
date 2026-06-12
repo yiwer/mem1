@@ -84,9 +84,15 @@ fn fix_doc_marks(db: &Db, doc_id: i64) -> Result<()> {
         let mut v: serde_json::Value =
             serde_json::from_str(&stages).unwrap_or_else(|_| serde_json::json!({}));
         v["embed"] = serde_json::Value::String(embed_marker::OK.into());
+        // M3：unconfigured 与 ok 同级（用户未启用不算降级）；offline/failed 阻止 ready
         let healthy = v
             .as_object()
-            .map(|o| o.values().all(|x| x.as_str() == Some("ok")))
+            .map(|o| {
+                o.values().all(|x| {
+                    x.as_str()
+                        .is_some_and(|m| m == "ok" || m == "unconfigured")
+                })
+            })
             .unwrap_or(false);
         c.execute(
             "UPDATE documents SET stages=?2, status=CASE WHEN ?3 THEN 'ready' ELSE status END,
