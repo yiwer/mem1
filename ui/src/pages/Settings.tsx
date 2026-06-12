@@ -410,7 +410,7 @@ function PrivacyCard() {
 
   return (
     <Card title="隐私与离线（FR-604）">
-      <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+      <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
         <Space>
           <Typography.Text strong>全局离线模式</Typography.Text>
           <Switch

@@ -45,7 +45,7 @@ export default function SearchPage() {
   });
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: "100%", maxWidth: 860 }}>
+    <Space orientation="vertical" size="middle" style={{ width: "100%", maxWidth: 860 }}>
       <Typography.Title level={4} style={{ margin: 0 }}>
         搜索
       </Typography.Title>
