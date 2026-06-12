@@ -56,6 +56,9 @@ pub struct ChatMessage {
 }
 
 /// 用量记账（NFR-5）。cost_estimate 留 NULL，价目表与汇总展示在 M5。
+///
+/// **调用规范**：记账失败不应阻断业务，但不可 `let _ =` 静默丢弃——
+/// 调用方应 `if let Err(e) = ... { tracing::warn!(...) }`（评审约定）。
 pub fn record_usage(
     db: &Db,
     task: &str,

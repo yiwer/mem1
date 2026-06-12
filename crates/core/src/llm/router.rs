@@ -3,6 +3,10 @@ use crate::secrets::SecretStore;
 use crate::settings::Settings;
 
 /// 解析后的调用要素。base_url 已去尾斜杠。
+///
+/// **离线闸门令牌**：持有 Resolved 即证明 resolve/resolve_provider 已校验
+/// offline 标志。LlmClient 的一切出网方法必须以 &Resolved 为参数、不得在
+/// 方法内部自行 resolve——审计口径：grep 全部 reqwest 调用点确认持有 Resolved。
 #[derive(Debug, Clone)]
 pub struct Resolved {
     pub provider: String,
@@ -29,6 +33,7 @@ pub fn resolve(
     }
     .as_ref()
     .ok_or(LlmError::MissingBinding(task.name()))?;
+    // resolve_provider 会再查一次 offline——有意冗余（防止它被直调时漏闸）
     resolve_provider(settings, secrets, &binding.provider, &binding.model)
 }
 
