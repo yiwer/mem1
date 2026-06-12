@@ -29,6 +29,8 @@ pub fn estimate(db: &Db) -> Result<ReembedEstimate> {
 /// 全量重嵌入（A9：维度/模型变更后重建）。逐文档处理：
 /// ensure_ready（可能触发重建清空）→ 孤儿兜底 → 每文档全部 chunk 批量 embed → upsert →
 /// stages.embed 修正为 ok、partial 且其余阶段 ok 的文档修正为 ready。
+/// 幂等（全量 upsert）；job 框架重试从头跑——已成功文档会重复 embed 计费，
+/// 口径同 client.rs 批间记账备忘（账面仅估算，M5 精确化）。
 pub fn run(core: &AppCore) -> Result<()> {
     let (resolved, dim) = {
         let settings = core.settings.lock().unwrap();
