@@ -83,6 +83,11 @@ fn ensure_mcp_token(core: &mem1_core::app::AppCore) -> anyhow::Result<String> {
 ///
 /// ct 所有权修正：spawn 前先 clone 一份（ct_keep）存入 McpRuntime，
 /// 原 ct（ct_inner）move 进 spawn 闭包传给 serve()——两者引用同一取消源。
+///
+/// 并发重启已知窗口（评审备忘）：runtime 存入发生在 spawn 任务内，连续两次
+/// 重启时后者 take() 可能取到 None——败方 bind 失败写下的 mcp_error 会与胜方
+/// running 状态并存（无服务泄漏，仅 UI 显示混淆）；UI pending 态已挡双击，
+/// 彻底清理归 M5 健康检查。
 pub fn start_mcp(app: &tauri::AppHandle, core: Arc<mem1_core::app::AppCore>) {
     let state: tauri::State<AppState> = app.state();
     // 先停旧实例
