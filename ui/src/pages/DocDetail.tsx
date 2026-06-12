@@ -222,12 +222,14 @@ export default function DocDetailPage() {
                   <Tag color="processing">{t.name}</Tag>
                   <Button
                     size="small"
+                    loading={resolveSuggestion.isPending}
                     onClick={() => resolveSuggestion.mutate({ tagId: t.tag_id, accept: true })}
                   >
                     确认
                   </Button>
                   <Button
                     size="small" danger
+                    loading={resolveSuggestion.isPending}
                     onClick={() => resolveSuggestion.mutate({ tagId: t.tag_id, accept: false })}
                   >
                     拒绝
@@ -253,8 +255,12 @@ export default function DocDetailPage() {
                   soft && (v === "offline" || v === "unconfigured" || v.startsWith("failed:"));
                 return (
                   <Descriptions.Item key={s} label={s}>
-                    <Space>
-                      <Typography.Text type={v.startsWith("failed:") ? "danger" : undefined}>
+                    <Space wrap>
+                      {/* failed: 摘要可达 300 字符——必须可换行，否则撑爆 span=8 列 */}
+                      <Typography.Text
+                        type={v.startsWith("failed:") ? "danger" : undefined}
+                        style={{ wordBreak: "break-word" }}
+                      >
                         {v}
                       </Typography.Text>
                       {retryable && (
