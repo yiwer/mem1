@@ -104,3 +104,32 @@ fn delete_doc_removes_vectors() {
     idx.delete_doc(doc).unwrap();
     assert_eq!(idx.count().unwrap(), 0);
 }
+
+#[test]
+fn reconcile_removes_orphans_after_chunk_shrink() {
+    let (_d, db) = open();
+    let idx = SqliteVecIndex::new(db.clone());
+    idx.ensure_ready(4).unwrap();
+    let (doc, ids) = seed_chunks(&db, 3);
+    idx.upsert_doc(doc, &[(ids[0], unit(4, 0)), (ids[1], unit(4, 1)), (ids[2], unit(4, 2))])
+        .unwrap();
+
+    // 模拟重摄取缩块：chunks 行被替换为更少的新行（旧 id 消失）
+    // 使用明确不与旧 id 冲突的 id（999），避免 sqlite 无 AUTOINCREMENT 时回绕
+    db.write(move |c| {
+        c.execute("DELETE FROM chunks WHERE doc_id = ?1", [doc])?;
+        c.execute(
+            "INSERT INTO chunks(id, doc_id, seq, text, fts_tokens, char_start, char_end)
+             VALUES (999, ?1, 0, 'new', 'new', 0, 3)",
+            [doc],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    // 此刻 upsert_doc 枚举不到旧 id——孤儿存在
+    assert_eq!(idx.count().unwrap(), 3, "前置：孤儿确实泄漏");
+
+    let cleaned = idx.reconcile_orphans().unwrap();
+    assert_eq!(cleaned, 3);
+    assert_eq!(idx.count().unwrap(), 0);
+}
