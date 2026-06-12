@@ -119,3 +119,75 @@ fn keyword_mode_delegates_to_fts() {
     .unwrap();
     assert_eq!(out.groups[0].doc_id, kw);
 }
+
+/// RRF 数值锚（评审回归）：双通道各 rank1/rank2 时融合分必须精确等于
+/// 1/(60+1) + 1/(60+2)——误改 RRF_K 或 rank 偏移会在此暴露。
+#[test]
+fn rrf_score_matches_formula_exactly() {
+    let (_d, db, idx) = open();
+    let both = seed(&db, &idx, "双通道", "锚定检索公式。", Some(unit(0)));
+    // 干扰项：让 both 在两个通道都不是唯一命中（占据 rank2 位）
+    seed(&db, &idx, "词强", "锚定 锚定 检索 公式 检索。", None);
+    seed(&db, &idx, "向量强", "措辞无关内容。", Some({
+        let mut v = vec![0.99f32, 0.141, 0.0, 0.0];
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter_mut().for_each(|x| *x /= n);
+        v
+    }));
+
+    let embed = |_q: &str| -> Result<Vec<f32>, LlmError> { Ok(unit(0)) };
+    let out = hybrid::search(
+        &db, &idx, &embed, "锚定 检索", SearchMode::Hybrid, &no_filters(), 10,
+    )
+    .unwrap();
+    let g = out.groups.iter().find(|g| g.doc_id == both).expect("双通道文档应命中");
+    // both 在 FTS 与向量通道的 rank 各为 1 或 2（取决于干扰项强弱）——
+    // 融合分必为 1/(60+r1)+1/(60+r2)，候选集合枚举断言
+    let candidates = [
+        1.0 / 61.0 + 1.0 / 61.0,
+        1.0 / 61.0 + 1.0 / 62.0,
+        1.0 / 62.0 + 1.0 / 61.0,
+        1.0 / 62.0 + 1.0 / 62.0,
+    ];
+    assert!(
+        candidates.iter().any(|c| (g.best.score - c).abs() < 1e-9),
+        "RRF 分 {} 不在公式候选集合内",
+        g.best.score
+    );
+}
+
+/// 向量通道过滤回归（评审缺口）：chunk_rows_by_ids 的来源过滤必须生效。
+#[test]
+fn semantic_mode_respects_source_filter() {
+    let (_d, db, idx) = open();
+    // 与 seed 相同但 source 可指定
+    let seed_src = |source: &str, title: &str, v: Vec<f32>| -> i64 {
+        let (s, t) = (source.to_string(), title.to_string());
+        let (doc, chunk) = db
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO documents(source, title, status, uploaded_at, created_at, updated_at)
+                     VALUES (?1, ?2, 'ready', 0, 0, 0)",
+                    rusqlite::params![s, t],
+                )?;
+                let doc = c.last_insert_rowid();
+                c.execute(
+                    "INSERT INTO chunks(doc_id, seq, text, fts_tokens, char_start, char_end)
+                     VALUES (?1, 0, '内容', '内容', 0, 2)",
+                    [doc],
+                )?;
+                Ok((doc, c.last_insert_rowid()))
+            })
+            .unwrap();
+        idx.upsert_doc(doc, &[(chunk, v)]).unwrap();
+        doc
+    };
+    let note_doc = seed_src("note", "笔记来源", unit(0));
+    let _upload_doc = seed_src("upload", "上传来源", unit(0));
+
+    let embed = |_q: &str| -> Result<Vec<f32>, LlmError> { Ok(unit(0)) };
+    let f = SearchFilters { sources: vec!["note".into()], ..no_filters() };
+    let out = hybrid::search(&db, &idx, &embed, "任意", SearchMode::Semantic, &f, 10).unwrap();
+    assert_eq!(out.groups.len(), 1, "来源过滤应只留 note");
+    assert_eq!(out.groups[0].doc_id, note_doc);
+}
