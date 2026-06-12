@@ -134,6 +134,38 @@ async fn server_error_exhausts_retries_with_body_passthrough() {
     }
 }
 
+/// 锁定毒锁加固：async 上下文误用 panic 后，客户端必须仍可在 blocking 线程使用。
+#[tokio::test]
+async fn async_misuse_panic_does_not_poison_client() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(embeddings_responder)
+        .mount(&server)
+        .await;
+
+    let (_d, db) = open_db();
+    let c = std::sync::Arc::new(client(&db));
+    let r = resolved(&server.uri());
+
+    // 直接在 async 上下文调用（误用）——reqwest blocking 会 panic；
+    // 加固后该 panic 发生在锁外，不得毒化 Mutex
+    let c2 = c.clone();
+    let r2 = r.clone();
+    let misuse = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _ = c2.embed(&r2, &["误用".to_string()]);
+    }));
+    assert!(misuse.is_err(), "async 上下文误用应 panic（reqwest blocking 行为）");
+
+    // 正确用法仍然可用（毒锁未发生）
+    let c3 = c.clone();
+    let out = tokio::task::spawn_blocking(move || c3.embed(&r, &["正确".to_string()]))
+        .await
+        .unwrap()
+        .expect("加固后 blocking 路径必须不受先前 panic 影响");
+    assert_eq!(out.len(), 1);
+}
+
 #[tokio::test]
 async fn chat_once_returns_content() {
     let server = MockServer::start().await;

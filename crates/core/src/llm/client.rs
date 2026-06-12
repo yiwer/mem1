@@ -63,25 +63,34 @@ impl LlmClient {
         Ok(Self { http: Mutex::new(None), db, backoff: crate::jobs::backoff_ms })
     }
 
-    /// 确保 blocking HTTP client 已初始化（首次调用时构建）。
-    /// 必须从非 async 上下文（spawn_blocking 线程）调用。
-    fn ensure_http(&self) -> Result<(), LlmError> {
-        let mut guard = self.http.lock().unwrap();
-        if guard.is_none() {
-            let client = reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(60))
-                .build()
-                .map_err(|e| LlmError::Network(e.to_string()))?;
-            *guard = Some(client);
+    /// 取（或惰性构建）HTTP 客户端的廉价克隆（blocking::Client 内部是 Arc）。
+    /// 构建在**锁外**进行：async 上下文误用导致的 panic 不会毒化 Mutex；
+    /// 锁仅覆盖读/写 Option 槽位，且对毒锁容忍（into_inner）。
+    fn http(&self) -> Result<reqwest::blocking::Client, LlmError> {
+        {
+            let g = self.http.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = g.as_ref() {
+                return Ok(c.clone());
+            }
         }
-        Ok(())
+        let built = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            // 60s × 3 次重试 = 最坏 ~3 分钟占用一条 job 线程——M2 有意简化，
+            // M3 流式落地时按任务类型分化超时预算
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| LlmError::Network(format!("HTTP 客户端构建失败: {e}")))?;
+        let mut g = self.http.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(built);
+        }
+        Ok(g.as_ref().expect("上一行已写入").clone())
     }
 
     /// 批量向量化：分批 ≤ EMBED_BATCH，按 index 重排，**返回前 L2 归一化**
     /// （归一化向量的 L2 距离序 == cosine 序，配合 sqlite-vec 默认距离）。
     pub fn embed(&self, r: &Resolved, texts: &[String]) -> Result<Vec<Vec<f32>>, LlmError> {
-        self.ensure_http()?;
+        let http = self.http()?;
         let mut out: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBED_BATCH) {
             let body = serde_json::json!({
@@ -90,8 +99,6 @@ impl LlmClient {
                 "encoding_format": "float",
             });
             let resp = self.send_with_retry(|| {
-                let guard = self.http.lock().unwrap();
-                let http = guard.as_ref().expect("http initialized above");
                 http.post(format!("{}/embeddings", r.base_url))
                     .bearer_auth(&r.api_key)
                     .json(&body)
@@ -112,6 +119,7 @@ impl LlmClient {
             }
             let usage = parsed.usage.unwrap_or_default();
             // 调用规范（M2-2 评审约定）：记账失败不阻断但必须可见
+            // 已知口径：多批中途失败时前面批次已记账，调用方整体重试会多记——账面仅作估算（M2-6 重试语义定稿时复审，NFR-5 精确化在 M5）
             if let Err(e) =
                 record_usage(&self.db, "embed", &r.provider, &r.model, usage.prompt_tokens, 0)
             {
@@ -129,7 +137,7 @@ impl LlmClient {
         messages: &[ChatMessage],
         max_tokens: Option<u32>,
     ) -> Result<String, LlmError> {
-        self.ensure_http()?;
+        let http = self.http()?;
         let mut body = serde_json::json!({
             "model": r.model,
             "messages": messages,
@@ -139,8 +147,6 @@ impl LlmClient {
             body["max_tokens"] = m.into();
         }
         let resp = self.send_with_retry(|| {
-            let guard = self.http.lock().unwrap();
-            let http = guard.as_ref().expect("http initialized above");
             http.post(format!("{}/chat/completions", r.base_url))
                 .bearer_auth(&r.api_key)
                 .json(&body)
@@ -180,6 +186,7 @@ impl LlmClient {
                     if status.is_success() {
                         return Ok(resp);
                     }
+                    // Retry-After 头未尊重——M2 有意简化（固定退避足够单用户场景）
                     let retryable = status.as_u16() == 429 || status.is_server_error();
                     let body: String =
                         resp.text().unwrap_or_default().chars().take(500).collect();
