@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/commands";
 import { STATUS_LABEL } from "../api/types";
+import { moderationHint } from "../api/moderation";
 
 /** 原文模式高亮：按 Unicode 码点切分（全局约定：偏移为标量值计数）。 */
 function RawView({ text, hl }: { text: string; hl: [number, number] | null }) {
@@ -263,6 +264,12 @@ export default function DocDetailPage() {
                       >
                         {v}
                       </Typography.Text>
+                      {(() => {
+                        const hint = v.startsWith("failed:") ? moderationHint(v) : null;
+                        return hint ? (
+                          <Typography.Text type="warning">{hint}</Typography.Text>
+                        ) : null;
+                      })()}
                       {retryable && (
                         <Button
                           size="small"

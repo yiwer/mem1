@@ -9,6 +9,7 @@ import { useQaStore } from "../stores/qa";
 import type { QaMsg } from "../stores/qa";
 import type { QaSource } from "../api/types";
 import { SOURCE_LABEL } from "../api/types";
+import { moderationHint } from "../api/moderation";
 
 /** 段落内 [S#] 引用渲染：拆出可点击编号 Tag；同时报告该段是否含引用。 */
 function renderCitations(
@@ -166,7 +167,8 @@ export default function QaPage() {
             ) : null}
             {m.error && (
               <Alert type="error" showIcon style={{ marginTop: 8 }}
-                message={`回答中断：${m.error}`} />
+                message={`回答中断：${m.error}`}
+                description={moderationHint(m.error)} />
             )}
             <SourceCards sources={m.sources} onJump={jump} />
           </Card>

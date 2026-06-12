@@ -22,6 +22,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
 import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels, UsageView } from "../api/types";
+import { moderationHint } from "../api/moderation";
 
 const IN_TAURI = isTauri();
 type AppStatus = { version: string; data_dir: string; schema_version: number };
@@ -78,6 +79,10 @@ function ProviderCard() {
                   ? `✅ 可用，实测维度 ${r.embed_dim ?? "—"}`
                   : `❌ ${r.embed_error ?? "未知错误"}`}
             </p>
+            {(() => {
+              const hint = moderationHint(`${r.chat_error ?? ""} ${r.embed_error ?? ""}`);
+              return hint ? <Typography.Text type="warning">{hint}</Typography.Text> : null;
+            })()}
           </div>
         ),
       });
