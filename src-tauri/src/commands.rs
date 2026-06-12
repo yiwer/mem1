@@ -2,7 +2,6 @@ use crate::AppState;
 use mem1_core::db::documents::{self, DateDim, DocFilters, DocListItem, Document};
 use mem1_core::db::tags::{self, DocTag, TagCount};
 use mem1_core::ingest::pipeline::{self, UploadOutcome};
-use mem1_core::search::fts::{self, DocGroup, SearchFilters};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -97,15 +96,6 @@ pub async fn set_user_tags(
 #[tauri::command]
 pub async fn list_all_tags(state: State<'_, AppState>) -> CmdResult<Vec<TagCount>> {
     tags::all_tags(&state.core.db).map_err(err)
-}
-
-#[tauri::command]
-pub async fn search_fts(
-    state: State<'_, AppState>,
-    query: String,
-    filters: SearchFilters,
-) -> CmdResult<Vec<DocGroup>> {
-    fts::search(&state.core.db, &query, &filters, 20).map_err(err)
 }
 
 #[derive(Serialize)]

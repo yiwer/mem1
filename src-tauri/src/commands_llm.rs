@@ -1,0 +1,323 @@
+use crate::AppState;
+use mem1_core::ingest::{pipeline, reembed};
+use mem1_core::jobs;
+use mem1_core::llm::connectivity::{test_provider, ConnectivityReport};
+use mem1_core::llm::query_cache::QueryCache;
+use mem1_core::llm::{router, LlmError, LlmTask};
+use mem1_core::search::fts::SearchFilters;
+use mem1_core::search::hybrid::{self, SearchMode, SearchOutput};
+use mem1_core::settings::{
+    dashscope_preset, deepseek_preset, ModelBinding, ProviderConfig, TaskModels,
+};
+use serde::Serialize;
+use std::sync::OnceLock;
+use tauri::State;
+
+type CmdResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+/// 查询向量 LRU：进程级单例（§7.4 容量 256）
+fn query_cache() -> &'static QueryCache {
+    static C: OnceLock<QueryCache> = OnceLock::new();
+    C.get_or_init(|| QueryCache::new(256))
+}
+
+#[derive(Serialize)]
+pub struct ProviderView {
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub no_embedding: bool,
+    pub has_key: bool,
+}
+
+#[derive(Serialize)]
+pub struct SettingsOverview {
+    pub offline: bool,
+    pub embedding_dim: u32,
+    pub task_models: TaskModels,
+    pub providers: Vec<ProviderView>,
+}
+
+#[tauri::command]
+pub async fn get_settings_overview(state: State<'_, AppState>) -> CmdResult<SettingsOverview> {
+    let core = state.core.clone();
+    let s = core.settings.lock().unwrap().clone();
+    let providers = s
+        .providers
+        .iter()
+        .map(|p| ProviderView {
+            name: p.name.clone(),
+            base_url: p.base_url.clone(),
+            model: p.model.clone(),
+            no_embedding: p.no_embedding,
+            has_key: core
+                .secrets
+                .get(&p.api_key_ref)
+                .ok()
+                .flatten()
+                .is_some(),
+        })
+        .collect();
+    Ok(SettingsOverview {
+        offline: s.offline,
+        embedding_dim: s.embedding_dim,
+        task_models: s.task_models,
+        providers,
+    })
+}
+
+/// 保存（新增或覆盖）provider；api_key 为 Some 时写入凭据库（None 不动旧 key）。
+#[tauri::command]
+pub async fn save_provider(
+    state: State<'_, AppState>,
+    name: String,
+    base_url: String,
+    model: String,
+    no_embedding: bool,
+    api_key: Option<String>,
+) -> CmdResult<()> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("provider 名称不能为空".into());
+    }
+    let core = state.core.clone();
+    let key_ref = format!("provider/{name}");
+    if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
+        core.secrets.set(&key_ref, k.trim()).map_err(err)?;
+    }
+    let mut s = core.settings.lock().unwrap();
+    let cfg = ProviderConfig {
+        name: name.clone(),
+        base_url: base_url.trim().trim_end_matches('/').to_string(),
+        model: model.trim().to_string(),
+        api_key_ref: key_ref,
+        no_embedding,
+    };
+    match s.providers.iter_mut().find(|p| p.name == name) {
+        Some(p) => *p = cfg,
+        None => s.providers.push(cfg),
+    }
+    s.save(&core.data.settings_path()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn delete_provider(state: State<'_, AppState>, name: String) -> CmdResult<()> {
+    let core = state.core.clone();
+    let mut s = core.settings.lock().unwrap();
+    s.providers.retain(|p| p.name != name);
+    // 清掉引用该 provider 的绑定（防悬挂）——逐字段展开，规避 borrow checker 限制
+    if s.task_models.qa.as_ref().is_some_and(|m| m.provider == name) {
+        s.task_models.qa = None;
+    }
+    if s.task_models.summary.as_ref().is_some_and(|m| m.provider == name) {
+        s.task_models.summary = None;
+    }
+    if s.task_models.tagging.as_ref().is_some_and(|m| m.provider == name) {
+        s.task_models.tagging = None;
+    }
+    if s.task_models.embed.as_ref().is_some_and(|m| m.provider == name) {
+        s.task_models.embed = None;
+    }
+    let _ = core.secrets.delete(&format!("provider/{name}"));
+    s.save(&core.data.settings_path()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn apply_preset(state: State<'_, AppState>, preset: String) -> CmdResult<()> {
+    let cfg = match preset.as_str() {
+        "dashscope" => dashscope_preset(),
+        "deepseek" => deepseek_preset(),
+        other => return Err(format!("未知预设: {other}")),
+    };
+    let core = state.core.clone();
+    let mut s = core.settings.lock().unwrap();
+    match s.providers.iter_mut().find(|p| p.name == cfg.name) {
+        Some(p) => {
+            // 覆盖端点与默认模型，不动 key
+            p.base_url = cfg.base_url;
+            p.model = cfg.model;
+            p.no_embedding = cfg.no_embedding;
+        }
+        None => s.providers.push(cfg),
+    }
+    s.save(&core.data.settings_path()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn test_provider_connectivity(
+    state: State<'_, AppState>,
+    name: String,
+) -> CmdResult<ConnectivityReport> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = core.settings.lock().unwrap().clone(); // 快照后释放锁再联网
+        test_provider(&core.llm, &s, core.secrets.as_ref(), &name).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn set_task_models(
+    state: State<'_, AppState>,
+    task_models: TaskModels,
+) -> CmdResult<()> {
+    let core = state.core.clone();
+    let mut s = core.settings.lock().unwrap();
+    s.task_models = task_models;
+    s.save(&core.data.settings_path()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_embedding_dim(state: State<'_, AppState>, dim: u32) -> CmdResult<()> {
+    if !(64..=4096).contains(&dim) {
+        return Err("维度需在 64..=4096".into());
+    }
+    let core = state.core.clone();
+    let mut s = core.settings.lock().unwrap();
+    s.embedding_dim = dim;
+    s.save(&core.data.settings_path()).map_err(err)
+    // 注意：仅保存设置；索引重建在 start_reembed 的 ensure_ready 中发生（A9）
+}
+
+#[derive(Serialize)]
+pub struct OfflineToggleResult {
+    pub offline: bool,
+    pub resumed_jobs: usize,
+    pub reenqueued_docs: usize,
+}
+
+/// 离线开关（FR-604）。关闭离线时恢复挂起任务并补全 embed 缺漏。
+#[tauri::command]
+pub async fn set_offline(
+    state: State<'_, AppState>,
+    offline: bool,
+) -> CmdResult<OfflineToggleResult> {
+    let core = state.core.clone();
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.offline = offline;
+        s.save(&core.data.settings_path()).map_err(err)?;
+    }
+    let (resumed, reenq) = if offline {
+        (0, 0)
+    } else {
+        (
+            jobs::resume_paused(&core.db).map_err(err)?,
+            pipeline::reenqueue_pending_embeds(&core.db).map_err(err)?,
+        )
+    };
+    Ok(OfflineToggleResult { offline, resumed_jobs: resumed, reenqueued_docs: reenq })
+}
+
+#[tauri::command]
+pub async fn estimate_reembed(
+    state: State<'_, AppState>,
+) -> CmdResult<reembed::ReembedEstimate> {
+    reembed::estimate(&state.core.db).map_err(err)
+}
+
+#[derive(Serialize)]
+pub struct StartReembedResult {
+    pub job_id: Option<i64>, // None = 已有活跃 reembed
+}
+
+#[tauri::command]
+pub async fn start_reembed(state: State<'_, AppState>) -> CmdResult<StartReembedResult> {
+    Ok(StartReembedResult {
+        job_id: reembed::enqueue_reembed(&state.core.db).map_err(err)?,
+    })
+}
+
+/// 统一检索入口（取代 M1 的 search_fts）。语义/混合在 spawn_blocking（含网络）。
+#[tauri::command]
+pub async fn search_docs(
+    state: State<'_, AppState>,
+    query: String,
+    mode: SearchMode,
+    filters: SearchFilters,
+) -> CmdResult<SearchOutput> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let embed = |q: &str| -> Result<Vec<f32>, LlmError> {
+            let resolved = {
+                let s = core.settings.lock().unwrap();
+                router::resolve(&s, core.secrets.as_ref(), LlmTask::Embed)?
+            };
+            let cache_key = format!("{}|{q}", resolved.model);
+            if let Some(v) = query_cache().get(&cache_key) {
+                return Ok(v);
+            }
+            let v = core
+                .llm
+                .embed(&resolved, &[q.to_string()])?
+                .into_iter()
+                .next()
+                .ok_or_else(|| LlmError::Decode("空向量".into()))?;
+            query_cache().put(cache_key, v.clone());
+            Ok(v)
+        };
+        hybrid::search(
+            &core.db,
+            core.vec_index.as_ref(),
+            &embed,
+            &query,
+            mode,
+            &filters,
+            20,
+        )
+        .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Serialize)]
+pub struct PrivacyRow {
+    pub task: String,
+    pub provider: Option<String>,
+    pub base_url: Option<String>,
+    pub payload_desc: String,
+}
+
+/// 隐私面板数据（FR-604/NFR-1）：实时来自任务映射，非硬编码文案。
+#[tauri::command]
+pub async fn privacy_manifest(state: State<'_, AppState>) -> CmdResult<Vec<PrivacyRow>> {
+    let core = state.core.clone();
+    let s = core.settings.lock().unwrap();
+    let find = |b: &Option<ModelBinding>| -> (Option<String>, Option<String>) {
+        match b {
+            None => (None, None),
+            Some(m) => (
+                Some(m.provider.clone()),
+                s.providers
+                    .iter()
+                    .find(|p| p.name == m.provider)
+                    .map(|p| p.base_url.clone()),
+            ),
+        }
+    };
+    let rows = [
+        ("embed（摄取/检索向量化）", &s.task_models.embed, "文档分块文本、搜索查询词"),
+        ("qa（问答，M3）", &s.task_models.qa, "问题与命中片段上下文"),
+        ("summary（摘要，M3）", &s.task_models.summary, "文档正文片段"),
+        ("tagging（建议标签，M3）", &s.task_models.tagging, "文档正文片段"),
+    ]
+    .into_iter()
+    .map(|(task, b, desc)| {
+        let (provider, base_url) = find(b);
+        PrivacyRow {
+            task: task.to_string(),
+            provider,
+            base_url,
+            payload_desc: desc.to_string(),
+        }
+    })
+    .collect();
+    Ok(rows)
+}
+
