@@ -66,6 +66,10 @@ struct AuthState {
 
 /// Bearer 常数时间比较 + Origin 校验（FR-201/A8）：
 /// 无 Origin（CLI/mcp-remote）放行；有且非 localhost/127.0.0.1 → 403。
+///
+/// 职责分层（评审实证，勿合并）：本中间件负责 **Origin** 策略；**Host** 头的
+/// DNS rebinding 校验由 rmcp StreamableHttpServerConfig 默认 allowed_hosts
+/// （localhost/127.0.0.1/::1）在 handle() 顶部无条件执行——动 config 时别误删。
 async fn auth_middleware(
     State(st): State<AuthState>,
     req: Request,
