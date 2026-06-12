@@ -1,4 +1,6 @@
 mod migrations;
+pub mod documents;
+pub mod tags;
 
 use anyhow::{anyhow, Result};
 use rusqlite::{Connection, OpenFlags};

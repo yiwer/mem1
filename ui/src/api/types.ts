@@ -1,0 +1,96 @@
+export type DateDim = "uploaded" | "file_created" | "content_date";
+
+export interface DocFilters {
+  sources?: string[];
+  tag_id?: number | null;
+  date_from_ms?: number | null;
+  date_to_ms?: number | null;
+  date_from_iso?: string | null;
+  date_to_iso?: string | null;
+}
+
+export interface DocListItem {
+  id: number;
+  title: string;
+  source: string;
+  status: string;
+  file_ext: string | null;
+  uploaded_at: number;
+  file_created_at: number | null;
+  content_date: string | null;
+  tags: string[];
+}
+
+export interface DocPage { items: DocListItem[]; total: number }
+
+export interface DocTag { tag_id: number; name: string; origin: "user" | "ai"; status: string }
+
+export interface DocDetail {
+  id: number;
+  source: string;
+  title: string;
+  file_name: string | null;
+  file_ext: string | null;
+  text: string | null;
+  summary: string | null;
+  note: string | null;
+  uploaded_at: number;
+  file_created_at: number | null;
+  content_date: string | null;
+  status: string;
+  stages: string;
+  // Rust 侧 serde(flatten) 同样带出以下内部字段——补全类型防 any 化；
+  // 属内部实现细节，UI 不要展示（评审备注）
+  content_hash: string | null;
+  attachment_path: string | null;
+  tags: DocTag[];
+}
+
+export type UploadResult =
+  | { kind: "queued"; doc_id: number }
+  | { kind: "duplicate"; existing_doc_id: number }
+  | { kind: "error"; message: string };
+
+export interface UploadOutcome { file: string; result: UploadResult }
+
+export interface TagCount { id: number; name: string; count: number }
+
+export interface Snippet { text: string; highlights: [number, number][] }
+
+export interface DocGroup {
+  doc_id: number;
+  title: string;
+  source: string;
+  uploaded_at: number;
+  best: { chunk_id: number; score: number; char_start: number; char_end: number; snippet: Snippet };
+  total_hits: number;
+  fallback_or: boolean;
+}
+
+export interface SearchFilters extends DocFilters { date_dim?: DateDim }
+
+export interface IngestJobRow {
+  job_id: number;
+  doc_id: number | null;
+  doc_title: string | null;
+  status: string;
+  attempts: number;
+  error: string | null;
+  updated_at: number;
+}
+
+export const SOURCE_LABEL: Record<string, string> = {
+  upload: "上传",
+  claude_desktop: "Claude Desktop",
+  claude_code: "Claude Code",
+  note: "笔记",
+  agent_chat: "Agent 对话",
+};
+
+export const STATUS_LABEL: Record<string, { text: string; color: string }> = {
+  queued: { text: "排队中", color: "default" },
+  processing: { text: "处理中", color: "processing" },
+  ready: { text: "就绪", color: "success" },
+  partial: { text: "部分成功", color: "warning" },
+  failed: { text: "失败", color: "error" },
+};

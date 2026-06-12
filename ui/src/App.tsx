@@ -1,45 +1,46 @@
-import { useEffect, useState } from "react";
-import { App as AntApp, Button, Card, Descriptions, Space, Typography } from "antd";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-
-type AppStatus = { version: string; data_dir: string; schema_version: number };
-
-const IN_TAURI = isTauri();
+import { Layout, Menu } from "antd";
+import {
+  DatabaseOutlined, FileSearchOutlined, SettingOutlined, ToolOutlined,
+} from "@ant-design/icons";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import Library from "./pages/Library";
+import DocDetailPage from "./pages/DocDetail";
+import SearchPage from "./pages/Search";
+import TasksPage from "./pages/Tasks";
+import SettingsPage from "./pages/Settings";
 
 export default function App() {
-  const { message } = AntApp.useApp();
-  const [status, setStatus] = useState<AppStatus | null>(null);
-
-  useEffect(() => {
-    if (!IN_TAURI) return;
-    invoke<AppStatus>("app_status")
-      .then(setStatus)
-      .catch((e) => message.error(String(e)));
-  }, [message]);
-
+  const nav = useNavigate();
+  const loc = useLocation();
+  const seg = loc.pathname.split("/")[1] || "library";
+  // 文档详情是资料库的下钻页——菜单高亮归位资料库
+  const selected = seg === "doc" ? "/library" : "/" + seg;
   return (
-    <Space orientation="vertical" size="large" style={{ padding: 24, width: "100%" }}>
-      <Typography.Title level={3}>mem1 · 个人知识中枢（M0 骨架）</Typography.Title>
-      <Card title="运行状态">
-        {status ? (
-          <Descriptions column={1}>
-            <Descriptions.Item label="应用版本">{status.version}</Descriptions.Item>
-            <Descriptions.Item label="数据目录">{status.data_dir}</Descriptions.Item>
-            <Descriptions.Item label="Schema 版本">{status.schema_version}</Descriptions.Item>
-          </Descriptions>
-        ) : (
-          <Typography.Text type="secondary">
-            {IN_TAURI ? "加载中…" : "（浏览器预览模式，无后端数据）"}
-          </Typography.Text>
-        )}
-      </Card>
-      <Button
-        type="primary"
-        disabled={!IN_TAURI}
-        onClick={() => invoke<void>("open_data_dir").catch((e) => message.error(String(e)))}
-      >
-        打开数据目录
-      </Button>
-    </Space>
+    <Layout style={{ minHeight: "100vh" }}>
+      <Layout.Sider theme="light" width={180}>
+        <div style={{ padding: 16, fontWeight: 600 }}>mem1 知识中枢</div>
+        <Menu
+          mode="inline"
+          selectedKeys={[selected]}
+          onClick={(e) => nav(e.key)}
+          items={[
+            { key: "/library", icon: <DatabaseOutlined />, label: "资料库" },
+            { key: "/search", icon: <FileSearchOutlined />, label: "搜索" },
+            { key: "/tasks", icon: <ToolOutlined />, label: "任务中心" },
+            { key: "/settings", icon: <SettingOutlined />, label: "设置" },
+          ]}
+        />
+      </Layout.Sider>
+      <Layout.Content style={{ padding: 24, overflow: "auto" }}>
+        <Routes>
+          <Route path="/" element={<Navigate to="/library" replace />} />
+          <Route path="/library" element={<Library />} />
+          <Route path="/doc/:id" element={<DocDetailPage />} />
+          <Route path="/search" element={<SearchPage />} />
+          <Route path="/tasks" element={<TasksPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Routes>
+      </Layout.Content>
+    </Layout>
   );
 }
