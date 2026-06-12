@@ -259,14 +259,10 @@ mod tests {
 
     #[test]
     fn parse_utc_zero_offset() {
-        // 2026-06-12T10:00:00Z
+        // 锚值钉死（评审修复）：外部权威实测
+        // [DateTimeOffset]::Parse("2026-06-12T10:00:00Z").ToUnixTimeMilliseconds()
         let ms = parse_rfc3339_ms("2026-06-12T10:00:00Z").unwrap();
-        // Verify it's a reasonable value: corresponds to a real timestamp
-        // 2026-06-12 is 20616 days from epoch (1970-01-01)
-        // 10:00:00 = 36000 seconds
-        // Expected: days_from_civil(2026,6,12)*86400000 + 36000*1000
-        assert!(ms > 0, "should be positive epoch ms");
-        // Cross-check: 2026-06-12T10:00:00+08:00 should give same UTC ms as 2026-06-12T02:00:00Z
+        assert_eq!(ms, 1_781_258_400_000_i64, "UTC 锚值必须精确（days_from_civil 回归哨）");
         let ms_plus8 = parse_rfc3339_ms("2026-06-12T18:00:00+08:00").unwrap();
         assert_eq!(ms, ms_plus8, "+08:00 offset equivalence: both should be 10:00:00 UTC");
     }
