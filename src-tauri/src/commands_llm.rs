@@ -317,7 +317,8 @@ pub struct UsageSummary {
     pub unpriced_rows: usize,
 }
 
-/// 用量统计（NFR-5）。days=None 全部历史。口径：含重试重复计费的上界估算。
+/// 用量统计（NFR-5）。days = 正向回溯天数；None=全部历史；Some(0) 等价「过去 0 天」→空
+///（UI 以 0 哨兵映射 null，不会传 Some(0)）。口径：含重试重复计费的上界估算。
 #[tauri::command]
 pub async fn usage_stats(
     state: State<'_, AppState>,
