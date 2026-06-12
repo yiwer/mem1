@@ -86,22 +86,32 @@ pub async fn save_provider(
     }
     let core = state.core.clone();
     let key_ref = format!("provider/{name}");
-    if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
+    let wrote_key = if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
         core.secrets.set(&key_ref, k.trim()).map_err(err)?;
-    }
+        true
+    } else {
+        false
+    };
     let mut s = core.settings.lock().unwrap();
     let cfg = ProviderConfig {
         name: name.clone(),
         base_url: base_url.trim().trim_end_matches('/').to_string(),
         model: model.trim().to_string(),
-        api_key_ref: key_ref,
+        api_key_ref: key_ref.clone(),
         no_embedding,
     };
     match s.providers.iter_mut().find(|p| p.name == name) {
         Some(p) => *p = cfg,
         None => s.providers.push(cfg),
     }
-    s.save(&core.data.settings_path()).map_err(err)
+    if let Err(e) = s.save(&core.data.settings_path()) {
+        // settings 落盘失败时回滚刚写入的 key——尽力保持「凭据库无孤儿」（评审修复）
+        if wrote_key {
+            let _ = core.secrets.delete(&key_ref);
+        }
+        return Err(err(e));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -122,7 +132,10 @@ pub async fn delete_provider(state: State<'_, AppState>, name: String) -> CmdRes
     if s.task_models.embed.as_ref().is_some_and(|m| m.provider == name) {
         s.task_models.embed = None;
     }
-    let _ = core.secrets.delete(&format!("provider/{name}"));
+    if let Err(e) = core.secrets.delete(&format!("provider/{name}")) {
+        // 删除失败留日志：settings 引用已清，凭据库残留孤儿条目可手动清理（评审修复）
+        tracing::warn!(provider = %name, "删除 keyring 条目失败（孤儿凭据残留）: {e:#}");
+    }
     s.save(&core.data.settings_path()).map_err(err)
 }
 
