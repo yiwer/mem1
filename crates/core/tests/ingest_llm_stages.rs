@@ -200,6 +200,30 @@ async fn retry_from_keeps_chunks_intact() {
     assert_eq!(ids_before, ids_after, "from_stage 不得重建 chunks");
 }
 
+/// 硬阶段失败档禁止按阶段重试（评审守卫）：部分重跑只聚合软阶段，
+/// 放行会把 parse 失败档错标 ready/partial 掩盖致命失败。
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_from_rejects_doc_with_failed_hard_stage() {
+    let (dir, core, _s) = env(r#"["t"]"#, "s").await;
+    let _ = dir;
+    let doc_id = core
+        .db
+        .write(|c| {
+            c.execute(
+                "INSERT INTO documents(source, title, status, stages, uploaded_at, created_at, updated_at)
+                 VALUES ('upload', 'bad', 'failed', '{\"parse\":\"failed: 损坏\"}', 0, 0, 0)",
+                [],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .unwrap();
+    let err = mem1_core::ingest::pipeline::retry_from(&core.db, doc_id, Some("tag"));
+    assert!(err.is_err(), "parse 失败档的按阶段重试必须被拒绝");
+    assert!(err.unwrap_err().to_string().contains("全量重试"));
+    // 全量重试不受守卫影响（照常入队）
+    mem1_core::ingest::pipeline::retry_from(&core.db, doc_id, None).unwrap();
+}
+
 /// 离线 → tag/summary 标 offline + partial；reenqueue 谓词覆盖。
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_marks_tag_summary_and_reenqueue_covers() {

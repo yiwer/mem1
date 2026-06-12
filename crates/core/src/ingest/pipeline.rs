@@ -117,6 +117,17 @@ const SOFT_STAGES: [&str; 3] = ["embed", "tag", "summary"];
 pub fn retry_from(db: &Db, doc_id: i64, from_stage: Option<&str>) -> Result<()> {
     if let Some(s) = from_stage {
         anyhow::ensure!(SOFT_STAGES.contains(&s), "不支持的重试起点: {s}（可选 embed/tag/summary）");
+        // 前置守卫（M3-5 质量评审）：硬阶段未成功的文档禁止按阶段重试——
+        // 部分重跑的 finalize_status 只聚合软阶段，会把 parse 失败档错标
+        // ready/partial（掩盖致命失败）。命令层（M3-6）透传任意 from_stage，闸门设在这里。
+        let doc = documents::get(db, doc_id)?;
+        let stages: serde_json::Value =
+            serde_json::from_str(&doc.stages).unwrap_or_else(|_| serde_json::json!({}));
+        anyhow::ensure!(
+            stages["parse"] == "ok",
+            "文档硬阶段未成功（parse={}），请使用全量重试",
+            stages["parse"]
+        );
     }
     if has_active_ingest_job(db, doc_id)? {
         return Ok(()); // 已在排队/执行中，no-op
