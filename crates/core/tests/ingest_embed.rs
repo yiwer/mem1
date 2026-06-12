@@ -253,6 +253,51 @@ fn chunk_failure_preserves_old_vectors() {
     );
 }
 
+#[tokio::test]
+async fn reembed_rebuilds_all_vectors_and_fixes_stages() {
+    use mem1_core::ingest::reembed;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/embeddings"))
+        .respond_with(embeddings_responder)
+        .mount(&server)
+        .await;
+    // 先以「未配置」上传两份文档（ready + unconfigured 标记）
+    let env = start(None, false);
+    let a = upload_md(&env, "ra.md", "重嵌入文档甲。");
+    let b = upload_md(&env, "rb.md", "重嵌入文档乙。");
+    wait_status(&env, a, "ready");
+    wait_status(&env, b, "ready");
+
+    // 补配绑定后预估 + 执行 reembed
+    {
+        let mut s = env.core.settings.lock().unwrap();
+        s.providers.push(ProviderConfig {
+            name: "mock".into(),
+            base_url: server.uri(),
+            model: "fake".into(),
+            api_key_ref: "provider/mock".into(),
+            no_embedding: false,
+        });
+        s.task_models.embed =
+            Some(ModelBinding { provider: "mock".into(), model: "fake-embed".into() });
+    }
+    let est = reembed::estimate(&env.core.db).unwrap();
+    assert!(est.chunks >= 2 && est.est_tokens > 0);
+
+    let envc = env.core.clone();
+    tokio::task::spawn_blocking(move || {
+        reembed::run(&envc).unwrap();
+        assert!(envc.vec_index.count().unwrap() >= 2, "全部块应有向量");
+    })
+    .await
+    .unwrap();
+    // stages.embed 标记被修正为 ok
+    assert_eq!(stages_of(&env, a)["embed"], "ok");
+    assert_eq!(stages_of(&env, b)["embed"], "ok");
+}
+
 #[test]
 fn shrink_reingest_replaces_vectors() {
     // 先以未配置上传一份多块文档，ready + unconfigured 标记

@@ -1,7 +1,7 @@
 mod commands;
 
 use mem1_core::app::{AppCore, InitOptions};
-use mem1_core::ingest::pipeline;
+use mem1_core::ingest::{pipeline, reembed};
 use mem1_core::paths::DataDir;
 use std::sync::Arc;
 use tauri::{Emitter, State};
@@ -72,6 +72,7 @@ pub fn run() {
             {
                 let mut jobs = core.jobs.lock().unwrap();
                 jobs.register("ingest", pipeline::ingest_handler(core.clone()));
+                jobs.register("reembed", reembed::reembed_handler(core.clone()));
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));
