@@ -315,7 +315,13 @@ fn finalize_status(db: &Db, doc_id: i64) -> Result<()> {
 
 fn stage_parse(db: &Db, data: &DataDir, doc_id: i64) -> Result<String> {
     let doc = documents::get(db, doc_id)?;
-    let rel = doc.attachment_path.context("文档无附件路径")?;
+    // 会话/笔记类文档无附件：text 即真理之源（archive 渲染的转写），parse 直通（§6.5）。
+    // 全量重跑语义不变——chunk 起照常重建。
+    let Some(rel) = doc.attachment_path else {
+        let text = doc.text.unwrap_or_default();
+        anyhow::ensure!(!text.is_empty(), "无附件且正文为空（归档渲染缺失？）");
+        return Ok(text);
+    };
     let ext = doc.file_ext.unwrap_or_default();
     let parsed = parser::parse_file(&data.root().join(&rel), &ext)?;
     let text = parsed.text;

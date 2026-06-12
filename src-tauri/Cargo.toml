@@ -16,6 +16,8 @@ tauri-build = { version = "2.5.6", features = [] }
 
 [dependencies]
 mem1-core = { path = "../crates/core" }
+mem1-mcp-server = { path = "../crates/mcp-server" }
+anyhow.workspace = true
 open = "5"
 tracing.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -23,3 +25,4 @@ serde_json = "1.0"
 tauri = { version = "2.10.3", features = [] }
 tauri-plugin-dialog = "2.7.1"
 rfd = "0.17.2"
+tokio-util = "0.7"

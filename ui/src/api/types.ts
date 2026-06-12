@@ -120,6 +120,14 @@ export interface PrivacyRow {
 export type SearchMode = "keyword" | "semantic" | "hybrid";
 export interface SearchOutput { groups: DocGroup[]; degraded_to_keyword: boolean }
 
+// ── M4 types ─────────────────────────────────────────────────────────────────
+
+export interface McpOverview {
+  enabled: boolean; configured_port: number; running: boolean;
+  actual_port: number | null; error: string | null; token: string;
+  claude_code_cmd: string; desktop_json: string;
+}
+
 // ── M3 types ─────────────────────────────────────────────────────────────────
 
 export interface QaSource {

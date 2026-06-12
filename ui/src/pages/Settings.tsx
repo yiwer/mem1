@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Alert,
   App as AntApp,
   Button,
   Card,
@@ -19,7 +20,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { ModelBinding, PrivacyRow, ProviderView, TaskModels } from "../api/types";
+import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels } from "../api/types";
 
 const IN_TAURI = isTauri();
 type AppStatus = { version: string; data_dir: string; schema_version: number };
@@ -463,6 +464,109 @@ function PrivacyCard() {
   );
 }
 
+// ── MCP 接入卡（FR-201/203/207）──────────────────────────────────────────────
+
+function McpCard() {
+  const { message, modal } = AntApp.useApp();
+  const qc = useQueryClient();
+  const ov = useQuery({ queryKey: ["mcp"], queryFn: api.mcpOverview, enabled: IN_TAURI });
+  const [showToken, setShowToken] = useState(false);
+  const apply = useMutation({
+    mutationFn: (v: { enabled: boolean; port: number }) => api.setMcpConfig(v.enabled, v.port),
+    onSuccess: () => {
+      void message.success("已应用（server 已按新配置重启）");
+      void qc.invalidateQueries({ queryKey: ["mcp"] });
+    },
+    onError: (e) => { void message.error(String(e)); },
+  });
+  const reset = useMutation({
+    mutationFn: api.resetMcpToken,
+    onSuccess: () => {
+      void message.warning("token 已重置——旧接入立即失效，请按新命令重新接入");
+      void qc.invalidateQueries({ queryKey: ["mcp"] });
+    },
+    onError: (e) => { void message.error(String(e)); },
+  });
+  const [port, setPort] = useState<number | null>(null);
+  if (!ov.data) return null;
+  const d: McpOverview = ov.data;
+  const copy = (text: string, label: string) => {
+    void navigator.clipboard.writeText(text).then(
+      () => { void message.success(`${label}已复制`); },
+      () => { void message.error("复制失败"); },
+    );
+  };
+  return (
+    <Card title="MCP 接入（Claude Code / Desktop）">
+      <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <Space>
+          <Typography.Text strong>启用</Typography.Text>
+          <Switch
+            checked={d.enabled}
+            disabled={!IN_TAURI}
+            loading={apply.isPending}
+            onChange={(v) => { apply.mutate({ enabled: v, port: port ?? d.configured_port }); }}
+          />
+          <Typography.Text>端口：</Typography.Text>
+          <InputNumber
+            min={1024} max={65535}
+            value={port ?? d.configured_port}
+            onChange={(v) => { setPort(v); }}
+          />
+          <Button
+            loading={apply.isPending}
+            onClick={() => { apply.mutate({ enabled: d.enabled, port: port ?? d.configured_port }); setPort(null); }}
+          >
+            应用端口
+          </Button>
+          {d.running ? (
+            <Tag color="success">运行中 :{d.actual_port}</Tag>
+          ) : d.error ? (
+            <Tag color="error">启动失败</Tag>
+          ) : (
+            <Tag>未运行</Tag>
+          )}
+        </Space>
+        {d.error && <Alert type="error" showIcon message={`MCP 启动失败：${d.error}（如端口被占用请改端口后应用）`} />}
+        <Space>
+          <Typography.Text strong>Token</Typography.Text>
+          <Typography.Text code>
+            {showToken ? d.token : "•".repeat(12)}
+          </Typography.Text>
+          <Button size="small" onClick={() => { setShowToken((s) => !s); }}>
+            {showToken ? "隐藏" : "显示"}
+          </Button>
+          <Button size="small" onClick={() => { copy(d.token, "token "); }}>复制</Button>
+          <Button
+            size="small" danger loading={reset.isPending}
+            onClick={() =>
+              modal.confirm({
+                title: "重置 MCP token？",
+                content: "旧 token 立即失效，所有已接入的 Claude Code/Desktop 需要用新命令重新接入。",
+                onOk: () => { reset.mutate(); },
+              })
+            }
+          >
+            重置
+          </Button>
+        </Space>
+        <Typography.Text strong>一键接入 Claude Code：</Typography.Text>
+        <Space.Compact style={{ width: "100%" }}>
+          <Input readOnly value={d.claude_code_cmd} />
+          <Button onClick={() => { copy(d.claude_code_cmd, "命令"); }}>复制</Button>
+        </Space.Compact>
+        <Typography.Text strong>Claude Desktop（mcp-remote）配置片段：</Typography.Text>
+        <Input.TextArea readOnly autoSize value={d.desktop_json} />
+        <Button size="small" onClick={() => { copy(d.desktop_json, "配置"); }}>复制配置</Button>
+        <Typography.Text type="secondary">
+          预期管理（FR-207）：Desktop/网页版仅支持会话内主动说「归档这段对话」；
+          自动化归档仅 Claude Code（JSONL 被动导入 P1 提供）。token 重置后旧接入立即失效。
+        </Typography.Text>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 运行状态卡（M0 既有卡迁移封装）──────────────────────────────────────────
 
 function RuntimeCard() {
@@ -512,6 +616,7 @@ export default function SettingsPage() {
       <TaskModelsCard />
       <VectorIndexCard />
       <PrivacyCard />
+      <McpCard />
       <RuntimeCard />
     </Space>
   );
