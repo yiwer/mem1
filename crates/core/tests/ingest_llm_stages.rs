@@ -83,29 +83,59 @@ async fn tag_and_summary_stages_complete_to_ready() {
     assert_eq!(suggested, vec!["检索", "知识管理"], "AI 建议应以 suggested 状态入库（按名排序）");
 }
 
+/// 等待该 doc 的第 n 个 ingest job 进入 succeeded（防「上一轮 stages 残影」竞态：
+/// retry 入队后旧 stages 仍可见，轮询 stages 会提前满足——必须等新 job 真正跑完）。
+fn wait_nth_job_succeeded(core: &AppCore, doc_id: i64, n: i64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let done: i64 = core
+            .db
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM jobs WHERE kind='ingest' AND status='succeeded'
+                     AND json_extract(payload,'$.doc_id')=?1",
+                    [doc_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        if done >= n {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "等待第 {n} 个 job 成功超时（当前 {done}）");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// FR-104 不变量回归：摄取打标不得动用户标签。
 #[tokio::test(flavor = "multi_thread")]
 async fn tag_stage_never_touches_user_tags() {
     let (dir, core, _s) = env(r#"["用户已有","新建议"]"#, "摘。").await;
-    // 先建文档（无 LLM 绑定时也会跑完）→ 设用户标签 → 重试触发 tag 阶段
+    // 先建文档（首轮 ingest 也会跑 tag）→ 设用户标签 → 重试再触发一轮 tag 阶段
     let doc_id = upload_and_wait(&core, dir.path(), "b.md", "正文内容若干。");
+    wait_nth_job_succeeded(&core, doc_id, 1);
     tags::user_set_tags(&core.db, doc_id, &["用户已有".into()]).unwrap();
     mem1_core::ingest::pipeline::retry(&core.db, doc_id).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
+    wait_nth_job_succeeded(&core, doc_id, 2);
+    {
         let d = documents::get(&core.db, doc_id).unwrap();
         let st: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
-        if st["tag"] == "ok" { break; }
-        assert!(std::time::Instant::now() < deadline, "等待 tag 阶段超时: {}", d.stages);
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(st["tag"], "ok", "第二轮 tag 阶段应成功: {}", d.stages);
     }
     let dt = tags::tags_of_doc(&core.db, doc_id).unwrap();
     let user: Vec<&str> = dt.iter().filter(|t| t.origin == "user").map(|t| t.name.as_str()).collect();
     assert_eq!(user, vec!["用户已有"], "用户标签集合必须零变化（FR-104）");
     assert!(dt.iter().any(|t| t.origin == "ai" && t.name == "新建议" && t.status == "suggested"));
+    // §5.4 语义：与用户标签同名 → ai_suggest_tags 跳过 INSERT；
+    // 首轮遗留的 ai 行已被 user_set_tags 升为 confirmed（用户裁决产物），必须原样保留，
+    // 但绝不允许出现新的 suggested 复活
     assert!(
-        !dt.iter().any(|t| t.origin == "ai" && t.name == "用户已有"),
-        "与用户标签同名的建议应被静默跳过"
+        !dt.iter().any(|t| t.origin == "ai" && t.name == "用户已有" && t.status == "suggested"),
+        "用户已持有的名字不得出现待确认建议"
+    );
+    assert!(
+        dt.iter().any(|t| t.origin == "ai" && t.name == "用户已有" && t.status == "confirmed"),
+        "用户裁决产物（ai/confirmed）不得被摄取清除（FR-104）"
     );
 }
 

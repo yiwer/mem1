@@ -109,23 +109,16 @@ fn has_active_ingest_job(db: &Db, doc_id: i64) -> Result<bool> {
     })
 }
 
-/// 手动重试（M1 = 全量重跑；按阶段重试待 M2 非致命阶段出现后实装）。
+/// 手动重试（全量重跑；按阶段重试 retry_from 于 M3-5 落地）。
 /// upload_one 创建新文档时必然无旧 job，无需活跃 job 守卫，仅 retry 需要。
-/// stages 在入队时同步清空：消除「旧 stages + queued 状态」组合——UI 或测试轮询
-/// 不会在 set_status("processing") 之前看到陈旧 stages，避免竞态窗口。
+/// stages 的清空时机在 run_ingest 起跑处（M1 口径）——排队期间保留上一轮
+/// 失败原因供 UI 展示，不在入队时抹掉。
 pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
     if has_active_ingest_job(db, doc_id)? {
         // 已在排队/执行中，重复触发是 no-op（防状态抖动与重复全量摄取）
         return Ok(());
     }
-    // 原子：清 stages + set queued（同一 write actor 序列化）
-    db.write(move |c| {
-        c.execute(
-            "UPDATE documents SET stages='{}', status='queued', updated_at=?2 WHERE id=?1",
-            rusqlite::params![doc_id, jobs::now_ms()],
-        )?;
-        Ok(())
-    })?;
+    set_status(db, doc_id, "queued")?;
     jobs::enqueue(db, "ingest", &serde_json::json!({ "doc_id": doc_id }))?;
     Ok(())
 }
@@ -375,15 +368,9 @@ fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> 
         let settings = core.settings.lock().unwrap();
         router::resolve(&settings, core.secrets.as_ref(), LlmTask::Tagging)?
     };
-    // 重跑前清除旧的 AI 建议（suggested/confirmed），保留 rejected（用户已明确拒绝的不复活）。
-    // 这保证重摄取产生全新的建议集，且不会与用户标签产生幽灵 AI 行（FR-104 不变量）。
-    core.db.write(move |c| {
-        c.execute(
-            "DELETE FROM doc_tags WHERE doc_id=?1 AND origin='ai' AND status != 'rejected'",
-            [doc_id],
-        )?;
-        Ok(())
-    })?;
+    // FR-104：AI 路径只能 INSERT（§5.4 形状约束）——不得清除任何既有行。
+    // ai/confirmed 是用户裁决产物、ai/rejected 是用户否决记录，重摄取一律保留；
+    // 新旧建议经 ai_suggest_tags 的 INSERT OR IGNORE 与 user 同名跳过规则自然合并。
     let prompt = format!(
         "从以下内容提取最多 5 个中文主题标签（每个 2~6 个字），只输出 JSON 字符串数组，\
 不要任何解释或代码块标记。\n\n内容：\n{}",
