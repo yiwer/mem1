@@ -152,6 +152,54 @@ async fn tag_parse_failure_is_partial_and_summary_still_runs() {
     assert_eq!(d.summary.as_deref(), Some("摘要仍然成功。"));
 }
 
+/// from_stage="tag"：embed 标记原样保留（证明被跳过），tag/summary 重跑。
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_from_tag_skips_embed() {
+    let (dir, core, _s) = env(r#"["新标签"]"#, "新摘要").await;
+    let doc_id = upload_and_wait(&core, dir.path(), "e.md", "内容若干。");
+    wait_nth_job_succeeded(&core, doc_id, 1);
+    // 人工把 embed 标记改成哨兵值——若全量重跑会被改回 unconfigured
+    core.db
+        .write(move |c| {
+            c.execute(
+                "UPDATE documents SET stages = json_set(stages, '$.embed', 'ok') WHERE id=?1",
+                [doc_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    mem1_core::ingest::pipeline::retry_from(&core.db, doc_id, Some("tag")).unwrap();
+    wait_nth_job_succeeded(&core, doc_id, 2);
+    let d = documents::get(&core.db, doc_id).unwrap();
+    assert_eq!(d.status, "ready");
+    let st: serde_json::Value = serde_json::from_str(&d.stages).unwrap();
+    assert_eq!(st["embed"], "ok", "embed 阶段必须被跳过（哨兵保留）");
+    assert_eq!(st["tag"], "ok");
+    assert_eq!(st["summary"], "ok");
+    assert_eq!(d.summary.as_deref(), Some("新摘要"));
+}
+
+/// from_stage 时 parse/chunk/fts 不重跑：chunks 行 id 不变。
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_from_keeps_chunks_intact() {
+    let (dir, core, _s) = env(r#"["t"]"#, "s").await;
+    let doc_id = upload_and_wait(&core, dir.path(), "f.md", "稳定内容。");
+    wait_nth_job_succeeded(&core, doc_id, 1);
+    let ids_before: Vec<i64> = core.db.read(move |c| {
+        let mut st = c.prepare("SELECT id FROM chunks WHERE doc_id=?1 ORDER BY id")?;
+        Ok(st.query_map([doc_id], |r| r.get(0))?.collect::<std::result::Result<Vec<_>, _>>()?)
+    }).unwrap();
+    mem1_core::ingest::pipeline::retry_from(&core.db, doc_id, Some("summary")).unwrap();
+    wait_nth_job_succeeded(&core, doc_id, 2);
+    let d = documents::get(&core.db, doc_id).unwrap();
+    assert_eq!(d.status, "ready");
+    let ids_after: Vec<i64> = core.db.read(move |c| {
+        let mut st = c.prepare("SELECT id FROM chunks WHERE doc_id=?1 ORDER BY id")?;
+        Ok(st.query_map([doc_id], |r| r.get(0))?.collect::<std::result::Result<Vec<_>, _>>()?)
+    }).unwrap();
+    assert_eq!(ids_before, ids_after, "from_stage 不得重建 chunks");
+}
+
 /// 离线 → tag/summary 标 offline + partial；reenqueue 谓词覆盖。
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_marks_tag_summary_and_reenqueue_covers() {

@@ -109,68 +109,138 @@ fn has_active_ingest_job(db: &Db, doc_id: i64) -> Result<bool> {
     })
 }
 
-/// 手动重试（全量重跑；按阶段重试 retry_from 于 M3-5 落地）。
-/// upload_one 创建新文档时必然无旧 job，无需活跃 job 守卫，仅 retry 需要。
-/// stages 的清空时机在 run_ingest 起跑处（M1 口径）——排队期间保留上一轮
-/// 失败原因供 UI 展示，不在入队时抹掉。
-pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
+/// 软阶段名 → 重试起点合法性校验用
+const SOFT_STAGES: [&str; 3] = ["embed", "tag", "summary"];
+
+/// 手动重试。from_stage=None 全量重跑；Some("embed"/"tag"/"summary") 从该软阶段起跑
+/// （parse/chunk/fts 与更早的软阶段保留现状，§6.1「按阶段单独重试」）。
+pub fn retry_from(db: &Db, doc_id: i64, from_stage: Option<&str>) -> Result<()> {
+    if let Some(s) = from_stage {
+        anyhow::ensure!(SOFT_STAGES.contains(&s), "不支持的重试起点: {s}（可选 embed/tag/summary）");
+    }
     if has_active_ingest_job(db, doc_id)? {
-        // 已在排队/执行中，重复触发是 no-op（防状态抖动与重复全量摄取）
-        return Ok(());
+        return Ok(()); // 已在排队/执行中，no-op
     }
     set_status(db, doc_id, "queued")?;
-    jobs::enqueue(db, "ingest", &serde_json::json!({ "doc_id": doc_id }))?;
+    let payload = match from_stage {
+        Some(s) => serde_json::json!({ "doc_id": doc_id, "from_stage": s }),
+        None => serde_json::json!({ "doc_id": doc_id }),
+    };
+    jobs::enqueue(db, "ingest", &payload)?;
     Ok(())
 }
 
+/// 全量重跑别名（既有调用方兼容）。
+pub fn retry(db: &Db, doc_id: i64) -> Result<()> {
+    retry_from(db, doc_id, None)
+}
+
 /// ingest 任务 handler（注册 kind = "ingest"）。
-/// M2 阶段链：parse → chunk → fts → embed（非致命三态）。
+/// M3 阶段链：parse → chunk → fts → embed → tag → summary（软阶段非致命三态）。
 pub fn ingest_handler(core: Arc<crate::app::AppCore>) -> Handler {
     Arc::new(move |ctx, job| {
         let payload: serde_json::Value = serde_json::from_str(&job.payload)?;
-        let doc_id = payload["doc_id"]
-            .as_i64()
-            .context("ingest payload 缺少 doc_id")?;
+        let doc_id = payload["doc_id"].as_i64().context("ingest payload 缺少 doc_id")?;
+        let from_stage = payload["from_stage"].as_str().map(|s| s.to_string());
         let data = core.data.clone();
-        run_ingest(&ctx.db, &data, doc_id, &core)
+        run_ingest(&ctx.db, &data, doc_id, &core, from_stage.as_deref())
     })
 }
 
-fn run_ingest(db: &Db, data: &DataDir, doc_id: i64, core: &crate::app::AppCore) -> Result<()> {
+fn run_ingest(
+    db: &Db,
+    data: &DataDir,
+    doc_id: i64,
+    core: &crate::app::AppCore,
+    from_stage: Option<&str>,
+) -> Result<()> {
     set_status(db, doc_id, "processing")?;
-    // 重跑前清空 stages：防止重试失败时残留旧的 ok 阶段误导 UI
+
+    let (text, start_idx) = match from_stage {
+        Some(stage) => {
+            // 部分重跑：text 从库取（parse 不重跑）；chunks 必须已存在
+            let doc = documents::get(db, doc_id)?;
+            let text = doc.text.unwrap_or_default();
+            let has_chunks: i64 = db.read(move |c| {
+                Ok(c.query_row("SELECT count(*) FROM chunks WHERE doc_id=?1", [doc_id], |r| r.get(0))?)
+            })?;
+            if text.is_empty() || has_chunks == 0 {
+                // 前置产物缺失 → 退化为全量重跑（防按阶段重试卡死在坏档上）
+                tracing::warn!(doc_id, stage, "from_stage 前置产物缺失，退化为全量重跑");
+                (run_hard_stages(db, data, doc_id)?, 0)
+            } else {
+                // 仅清除将重跑的软阶段标记（含之后的阶段），保留更早标记
+                let idx = SOFT_STAGES.iter().position(|s| *s == stage).unwrap_or(0);
+                clear_soft_markers(db, doc_id, idx)?;
+                (text, idx)
+            }
+        }
+        None => (run_hard_stages(db, data, doc_id)?, 0),
+    };
+
+    // —— 软阶段（§6.1 非致命）：embed → tag → summary ——
+    if start_idx == 0 {
+        run_soft_stage(db, doc_id, "embed", || stage_embed(core, doc_id))?;
+    }
+    if start_idx <= 1 {
+        run_soft_stage(db, doc_id, "tag", || stage_tag(core, doc_id, &text))?;
+    }
+    if start_idx <= 2 {
+        run_soft_stage(db, doc_id, "summary", || stage_summary(core, doc_id, &text))?;
+    }
+    finalize_status(db, doc_id)?;
+    tracing::info!(doc_id, "摄取完成");
+    Ok(())
+}
+
+/// 致命三阶段（parse→chunk→fts），全量路径专用；返回解析文本。
+/// 注意：stages 清空动作只在这里（全量重跑语义）。
+fn run_hard_stages(db: &Db, data: &DataDir, doc_id: i64) -> Result<String> {
     db.write(move |c| {
         c.execute("UPDATE documents SET stages='{}' WHERE id=?1", [doc_id])?;
         Ok(())
     })?;
-
-    // —— parse ——
     let text = match stage_parse(db, data, doc_id) {
         Ok(t) => {
             set_stage(db, doc_id, "parse", "ok")?;
             t
         }
-        Err(e) => return fail_stage(db, doc_id, "parse", e),
+        Err(e) => return fail_stage_t(db, doc_id, "parse", e),
     };
-    // —— chunk ——
     if let Err(e) = stage_chunk(db, doc_id, &text) {
-        return fail_stage(db, doc_id, "chunk", e);
+        return fail_stage_t(db, doc_id, "chunk", e);
     }
     set_stage(db, doc_id, "chunk", "ok")?;
-    // —— fts（影子表由触发器同步，此处校验非空文档确有索引行）——
     if let Err(e) = stage_fts_verify(db, doc_id) {
-        return fail_stage(db, doc_id, "fts", e);
+        return fail_stage_t(db, doc_id, "fts", e);
     }
     set_stage(db, doc_id, "fts", "ok")?;
+    Ok(text)
+}
 
-    // —— 软阶段（§6.1 非致命）：embed → tag → summary，三态口径见 run_soft_stage ——
-    let text_for_llm = text.clone();
-    run_soft_stage(db, doc_id, "embed", || stage_embed(core, doc_id))?;
-    run_soft_stage(db, doc_id, "tag", || stage_tag(core, doc_id, &text_for_llm))?;
-    run_soft_stage(db, doc_id, "summary", || stage_summary(core, doc_id, &text_for_llm))?;
-    finalize_status(db, doc_id)?;
-    tracing::info!(doc_id, "摄取完成");
-    Ok(())
+/// fail_stage 的泛型返回包装（run_hard_stages 返回 String）。
+fn fail_stage_t<T>(db: &Db, doc_id: i64, stage: &str, e: anyhow::Error) -> Result<T> {
+    fail_stage(db, doc_id, stage, e).map(|_| unreachable!("fail_stage 恒 Err"))
+}
+
+/// 清除自 idx 起的软阶段标记（部分重跑前防陈旧 ok 误导聚合）。
+fn clear_soft_markers(db: &Db, doc_id: i64, from_idx: usize) -> Result<()> {
+    db.write(move |c| {
+        let cur: String =
+            c.query_row("SELECT stages FROM documents WHERE id=?1", [doc_id], |r| r.get(0))?;
+        let mut v: serde_json::Value =
+            serde_json::from_str(&cur).unwrap_or_else(|_| serde_json::json!({}));
+        for s in &SOFT_STAGES[from_idx..] {
+            if let Some(o) = v.as_object_mut() {
+                o.remove(*s);
+            }
+        }
+        c.execute(
+            "UPDATE documents SET stages=?2 WHERE id=?1",
+            rusqlite::params![doc_id, v.to_string()],
+        )?;
+        Ok(())
+    })
 }
 
 /// 软阶段执行 + 三态标记（M2 口径推广）：Ok→ok；Offline→offline；
@@ -506,9 +576,7 @@ pub fn reenqueue_pending_embeds(db: &Db) -> Result<usize> {
     })?;
     let mut n = 0;
     for p in rows {
-        // M3-5 改为 retry_from(p.from) 以省去重复 embed
-        let _ = p.from; // from 字段供 M3-5 使用，M3-4 暂用全量重跑
-        retry(db, p.doc_id)?; // 含活跃 job 守卫
+        retry_from(db, p.doc_id, p.from.as_deref())?; // 最早缺失阶段起跑，避免重复 embed 计费
         n += 1;
     }
     Ok(n)
