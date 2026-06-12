@@ -160,6 +160,9 @@ fn keyword_mode_delegates_to_fts() {
 
 /// RRF 数值锚——确定性精确断言（M2-8 评审回归）
 ///
+/// rank 口径：下文 rank 均指 rrf_fuse 内 enumerate() 的 0-based 下标，
+/// 与公式 1/(K+rank+1) 对齐——rank=0 即通道内第一名，贡献 1/61。
+///
 /// 构造：
 ///   target  文本含唯一词「锚定」→ FTS 通道**唯一**命中，rank=0，贡献 1/61
 ///           向量 = unit(0) = 查询向量，L2=0  → 向量通道 rank=0，贡献 1/61
