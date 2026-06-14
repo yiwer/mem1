@@ -4,6 +4,7 @@
 pub mod app;
 pub mod archive;
 pub mod db;
+pub mod delete;
 pub mod ingest;
 pub mod jobs;
 pub mod llm;
