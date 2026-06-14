@@ -59,6 +59,45 @@ pub fn doc_centroids(db: &Db) -> Result<HashMap<i64, Vec<f32>>> {
     })
 }
 
+/// 质心两两 cosine（向量已归一 → 点积）。每文档取 Top-K 且 ≥ tau；
+/// canonical (src<dst) 去重，weight = cosine。返回 (src, dst, weight)。
+pub fn similar_edges(
+    centroids: &HashMap<i64, Vec<f32>>,
+    top_k: usize,
+    tau: f32,
+) -> Vec<(i64, i64, f64)> {
+    let mut ids: Vec<i64> = centroids.keys().copied().collect();
+    ids.sort();
+    let mut seen: HashSet<(i64, i64)> = HashSet::new();
+    let mut edges: Vec<(i64, i64, f64)> = Vec::new();
+    for &a in &ids {
+        let va = &centroids[&a];
+        let mut sims: Vec<(i64, f32)> = ids
+            .iter()
+            .filter(|&&b| b != a)
+            .filter_map(|&b| {
+                let vb = &centroids[&b];
+                if va.len() != vb.len() {
+                    return None;
+                }
+                let dot: f32 = va.iter().zip(vb).map(|(x, y)| x * y).sum();
+                Some((b, dot))
+            })
+            .collect();
+        sims.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(std::cmp::Ordering::Equal));
+        for (b, sim) in sims.into_iter().take(top_k) {
+            if sim < tau {
+                break; // 已降序，后面更低
+            }
+            let pair = if a < b { (a, b) } else { (b, a) };
+            if seen.insert(pair) {
+                edges.push((pair.0, pair.1, sim as f64));
+            }
+        }
+    }
+    edges
+}
+
 // 占位（Task 5 实装编排）。先让后续任务的测试文件编译。
 pub fn build_graph(db: &Db) -> Result<BuildStats> {
     let _ = (db, SIMILAR_TOP_K, SIMILAR_TAU, OVERGENERAL_TAG_DOCS);

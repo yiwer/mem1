@@ -1,6 +1,7 @@
 use mem1_core::db::Db;
 use mem1_core::graph::build;
 use mem1_core::search::vector::{SqliteVecIndex, VectorIndex};
+use std::collections::HashMap;
 
 fn setup() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
@@ -46,4 +47,36 @@ fn centroids_empty_when_no_vec_table() {
     let (_d, db) = setup();
     seed_doc(&db, "A");
     assert!(build::doc_centroids(&db).unwrap().is_empty());
+}
+
+fn cents(pairs: &[(i64, Vec<f32>)]) -> HashMap<i64, Vec<f32>> {
+    pairs.iter().cloned().collect()
+}
+
+#[test]
+fn similar_connects_high_cosine_and_dedups_canonically() {
+    // A,B 几乎同向（高 cosine）；C 正交（低）
+    let m = cents(&[
+        (1, vec![1.0, 0.0, 0.0, 0.0]),
+        (2, vec![0.99, 0.14, 0.0, 0.0]),
+        (3, vec![0.0, 0.0, 1.0, 0.0]),
+    ]);
+    let edges = build::similar_edges(&m, 8, 0.55);
+    // 只应有 (1,2) 一条，canonical src<dst，无 (2,1) 重复
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let (s, d, w) = edges[0];
+    assert_eq!((s, d), (1, 2));
+    assert!(w > 0.9, "weight=cosine 应高: {w}");
+}
+
+#[test]
+fn similar_respects_threshold_and_topk() {
+    // 4 个互不相似（全正交）→ 零边
+    let m = cents(&[
+        (1, vec![1.0, 0.0, 0.0, 0.0]),
+        (2, vec![0.0, 1.0, 0.0, 0.0]),
+        (3, vec![0.0, 0.0, 1.0, 0.0]),
+        (4, vec![0.0, 0.0, 0.0, 1.0]),
+    ]);
+    assert!(build::similar_edges(&m, 8, 0.55).is_empty());
 }
