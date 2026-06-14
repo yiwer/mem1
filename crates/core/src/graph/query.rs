@@ -51,6 +51,7 @@ pub fn graph_data(db: &Db, dim: DateDim, filters: &DocFilters) -> Result<GraphDa
         )?;
         let mut nodes: Vec<GraphNode> = nstmt
             .query_map([], |r| {
+                // tag 名经 normalize_names 去逗号（tags.rs），故 group_concat 后 split(',') 不撕裂
                 let tags: String = r.get(5)?;
                 Ok(GraphNode {
                     id: r.get(0)?,
@@ -62,7 +63,9 @@ pub fn graph_data(db: &Db, dim: DateDim, filters: &DocFilters) -> Result<GraphDa
                     degree: 0,
                 })
             })?
-            .filter_map(|r| r.ok())
+            // 传播反序列化错误而非静默丢行（UI 读路径不应悄悄丢节点）——评审 M1
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
             .filter(|n| idset.contains(&n.id))
             .collect();
 
@@ -74,7 +77,8 @@ pub fn graph_data(db: &Db, dim: DateDim, filters: &DocFilters) -> Result<GraphDa
             .query_map([], |r| {
                 Ok(GraphEdge { src: r.get(0)?, dst: r.get(1)?, relation: r.get(2)?, weight: r.get(3)? })
             })?
-            .filter_map(|r| r.ok())
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
             .filter(|e| idset.contains(&e.src) && idset.contains(&e.dst))
             .collect();
 

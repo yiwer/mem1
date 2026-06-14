@@ -61,3 +61,25 @@ fn graph_data_reports_last_build() {
     assert!(g.built_at.is_some(), "应带最近构建时间");
     assert!(g.stats.is_some());
 }
+
+#[test]
+fn graph_data_returns_isolated_node_with_tags() {
+    // 无边的孤立节点仍应返回（图谱要显示所有文档）；确认标签填充（供着色）。
+    let (_d, db) = setup();
+    let a = seed(&db, "A", "upload");
+    db.write(move |c| {
+        c.execute("INSERT INTO tags(id,name,created_at) VALUES (1,'rust',0)", [])?;
+        c.execute(
+            "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at)
+             VALUES (?1,1,'user','confirmed',0)",
+            [a],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let g = query::graph_data(&db, DateDim::Uploaded, &DocFilters::default()).unwrap();
+    assert_eq!(g.nodes.len(), 1, "孤立节点仍应返回");
+    assert_eq!(g.nodes[0].degree, 0);
+    assert_eq!(g.nodes[0].tags, vec!["rust".to_string()], "确认标签应填充供着色");
+    assert!(g.edges.is_empty());
+}
