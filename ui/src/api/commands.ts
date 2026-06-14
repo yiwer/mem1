@@ -1,9 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, IngestJobRow,
-  McpOverview, ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent, ReembedEstimate,
-  SearchFilters, SearchMode, SearchOutput, SettingsOverview, TagCount, TaskModels, UploadOutcome,
-  UsageSummary,
+  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, GraphData,
+  IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent,
+  ReembedEstimate, SearchFilters, SearchMode, SearchOutput, SettingsOverview, TagCount,
+  TaskModels, UploadOutcome, UsageSummary,
 } from "./types";
 
 export const api = {
@@ -54,6 +54,11 @@ export const api = {
   resetMcpToken: () => invoke<string>("reset_mcp_token"),
   setMcpConfig: (enabled: boolean, port: number) =>
     invoke<void>("set_mcp_config", { enabled, port }),
+
+  // ── 知识图谱 commands ────────────────────────────────────────────────────
+  graphBuild: () => invoke<number | null>("graph_build"),
+  graphData: (dim: DateDim, filters: DocFilters) =>
+    invoke<GraphData>("graph_data", { dim, filters }),
 };
 
 // Re-export types used in pages to avoid direct imports from "./types" in some files

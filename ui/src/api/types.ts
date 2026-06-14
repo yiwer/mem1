@@ -151,3 +151,15 @@ export type QaEvent =
   | { kind: "delta"; text: string }
   | { kind: "done"; degraded_to_keyword: boolean; model: string }
   | { kind: "error"; message: string };
+
+// ── 知识图谱 ───────────────────────────────────────────────────────────────
+export interface GraphNode {
+  id: number; title: string; source: string; tags: string[];
+  uploaded_at: number; content_date: string | null; degree: number;
+}
+export interface GraphEdge { src: number; dst: number; relation: "similar" | "same_topic"; weight: number }
+export interface GraphData {
+  nodes: GraphNode[]; edges: GraphEdge[];
+  built_at: number | null;
+  stats: { documents: number; similar: number; same_topic: number } | null;
+}

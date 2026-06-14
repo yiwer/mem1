@@ -7,6 +7,7 @@ export async function bindJobEvents(qc: QueryClient): Promise<() => void> {
     qc.invalidateQueries({ queryKey: ["jobs"] });
     qc.invalidateQueries({ queryKey: ["documents"] });
     qc.invalidateQueries({ queryKey: ["document"] });
+    qc.invalidateQueries({ queryKey: ["graph"] });
   });
   return un;
 }
