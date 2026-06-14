@@ -3,7 +3,10 @@ use rusqlite::Connection;
 
 /// 迁移脚本按序排列：索引 i 执行后 user_version = i + 1。
 /// 已发布的迁移不可修改，只能追加（v1 在 P0 发布前允许原位演进）。
-const MIGRATIONS: &[&str] = &[include_str!("migrations/v1.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/v1.sql"),
+    include_str!("migrations/v2.sql"),
+];
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
