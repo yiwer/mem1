@@ -178,3 +178,47 @@ fn same_topic_dedups_user_and_ai_confirmed_same_tag() {
     // a、b 仍只共享 1 个不同标签 → 恰一条边 weight=1.0（非 2.0，无自环）
     assert_eq!(build::same_topic_edges(&db, 40).unwrap(), vec![(a, b, 1.0)]);
 }
+
+fn count_sql(db: &Db, sql: &str) -> i64 {
+    let sql = sql.to_string();
+    db.read(move |c| Ok(c.query_row(&sql, [], |r| r.get(0))?)).unwrap()
+}
+
+#[test]
+fn build_graph_persists_edges_and_run_and_replaces() {
+    let (_d, db) = setup();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "A");
+    let b = seed_doc(&db, "B");
+    let ca: i64 = db.write(move |c| { c.execute("INSERT INTO chunks(doc_id,seq,text,fts_tokens,char_start,char_end) VALUES (?1,0,'t','t',0,1)", [a])?; Ok(c.last_insert_rowid()) }).unwrap();
+    let cb: i64 = db.write(move |c| { c.execute("INSERT INTO chunks(doc_id,seq,text,fts_tokens,char_start,char_end) VALUES (?1,0,'t','t',0,1)", [b])?; Ok(c.last_insert_rowid()) }).unwrap();
+    vi.upsert_doc(a, &[(ca, vec![1.0,0.0,0.0,0.0])]).unwrap();
+    vi.upsert_doc(b, &[(cb, vec![0.98,0.2,0.0,0.0])]).unwrap();
+    confirm_tag(&db, a, 1, "rust");
+    confirm_tag(&db, b, 1, "rust");
+
+    let stats = build::build_graph(&db).unwrap();
+    assert_eq!(stats.similar, 1, "A-B 相似");
+    assert_eq!(stats.same_topic, 1, "A-B 同主题");
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE origin='ai'"), 2);
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM dream_runs"), 1);
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE run_id IS NOT NULL AND origin='ai'"), 2);
+
+    // 再次构建：整体替换（仍 2 条边，dream_runs 增至 2）
+    build::build_graph(&db).unwrap();
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE origin='ai'"), 2, "整体替换不累积");
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM dream_runs"), 2);
+}
+
+#[test]
+fn build_graph_preserves_user_edges() {
+    let (_d, db) = setup();
+    db.write(|c| {
+        c.execute("INSERT INTO edges(src_type,src_id,dst_type,dst_id,relation,weight,origin,created_at)
+                   VALUES ('document',1,'document',2,'similar',1.0,'user',0)", [])?;
+        Ok(())
+    }).unwrap();
+    build::build_graph(&db).unwrap();
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE origin='user'"), 1, "user 边不被清");
+}

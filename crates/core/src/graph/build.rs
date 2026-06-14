@@ -133,9 +133,48 @@ pub fn same_topic_edges(db: &Db, overgeneral: usize) -> Result<Vec<(i64, i64, f6
     })
 }
 
-// 占位（Task 5 实装编排）。先让后续任务的测试文件编译。
+/// 构建确定性图谱：质心→相似边 + 同主题边→单写事务（记 dream_run、整体替换 ai 边）。
 pub fn build_graph(db: &Db) -> Result<BuildStats> {
-    let _ = (db, SIMILAR_TOP_K, SIMILAR_TAU, OVERGENERAL_TAG_DOCS);
-    let _: HashSet<i64> = HashSet::new();
-    unimplemented!()
+    let centroids = doc_centroids(db)?;
+    let sim = similar_edges(&centroids, SIMILAR_TOP_K, SIMILAR_TAU);
+    let topic = same_topic_edges(db, OVERGENERAL_TAG_DOCS)?;
+    let documents: i64 = db.read(|c| {
+        Ok(c.query_row("SELECT count(*) FROM documents WHERE text IS NOT NULL", [], |r| r.get(0))?)
+    })?;
+    let stats = BuildStats {
+        documents: documents as usize,
+        similar: sim.len(),
+        same_topic: topic.len(),
+    };
+    let stats_json = serde_json::json!({
+        "documents": stats.documents, "similar": stats.similar, "same_topic": stats.same_topic
+    })
+    .to_string();
+
+    db.write(move |c| {
+        let tx = c.transaction()?;
+        let now = crate::jobs::now_ms();
+        tx.execute(
+            "INSERT INTO dream_runs(started_at, finished_at, status, stats, cost_estimate)
+             VALUES (?1, ?1, 'ok', ?2, 0)",
+            rusqlite::params![now, stats_json],
+        )?;
+        let run_id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM edges WHERE origin='ai'", [])?;
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO edges(src_type,src_id,dst_type,dst_id,relation,weight,origin,run_id,created_at)
+                 VALUES ('document',?1,'document',?2,?3,?4,'ai',?5,?6)",
+            )?;
+            for (s, d, w) in &sim {
+                ins.execute(rusqlite::params![s, d, "similar", w, run_id, now])?;
+            }
+            for (s, d, w) in &topic {
+                ins.execute(rusqlite::params![s, d, "same_topic", w, run_id, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })?;
+    Ok(stats)
 }
