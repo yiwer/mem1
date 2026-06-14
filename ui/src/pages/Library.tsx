@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Key } from "react";
 import {
-  App as AntApp, Badge, Button, DatePicker, Empty, Segmented, Select, Space, Table, Tag,
-  Typography,
+  App as AntApp, Badge, Button, DatePicker, Empty, Input, Modal, Segmented, Select, Space,
+  Table, Tag, Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { InboxOutlined, UploadOutlined } from "@ant-design/icons";
@@ -11,7 +11,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api } from "../api/commands";
-import type { DateDim, DocListItem, UploadOutcome } from "../api/types";
+import type { DateDim, DeleteOutcome, DocListItem, UploadOutcome } from "../api/types";
 import { SOURCE_LABEL, STATUS_LABEL } from "../api/types";
 
 const IN_TAURI = isTauri();
@@ -27,7 +27,7 @@ function fmt(ms: number | null): string {
 }
 
 export default function Library() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const qc = useQueryClient();
   const nav = useNavigate();
   const [dim, setDim] = useState<DateDim>("uploaded");
@@ -36,6 +36,9 @@ export default function Library() {
   const [range, setRange] = useState<[number | null, number | null]>([null, null]);
   const [rangeIso, setRangeIso] = useState<[string | null, string | null]>([null, null]);
   const [page, setPage] = useState(1);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
+  const [matchAllOpen, setMatchAllOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
 
   const filters = useMemo(
     () => ({
@@ -82,6 +85,51 @@ export default function Library() {
     if (!picked) return;
     const paths = Array.isArray(picked) ? picked : [picked];
     handleOutcomes(await api.uploadFiles(paths));
+  };
+
+  const total = docs.data?.total ?? 0;
+  const hasFilter =
+    sources.length > 0 || tagId != null ||
+    range[0] != null || range[1] != null || rangeIso[0] != null || rangeIso[1] != null;
+
+  const afterDelete = (r: DeleteOutcome) => {
+    if (r.failed.length) {
+      message.warning(`已删除 ${r.deleted} 项，${r.failed.length} 项失败`);
+    } else {
+      message.success(`已删除 ${r.deleted} 项`);
+    }
+    setSelectedRowKeys([]);
+    qc.invalidateQueries({ queryKey: ["documents"] });
+    qc.invalidateQueries({ queryKey: ["tags"] });
+    qc.invalidateQueries({ queryKey: ["jobs"] });
+  };
+
+  const confirmDelete = (ids: number[]) => {
+    modal.confirm({
+      title: `确认删除 ${ids.length} 项？此操作不可撤销。`,
+      content:
+        "同时删除其分块 / 向量 / 标签关联；会话还会删除全部消息。上传文件可重新导入，归档会话需重新归档。",
+      okText: "删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          afterDelete(await api.deleteDocuments(ids));
+        } catch (e) {
+          message.error(`删除失败：${String(e)}`);
+        }
+      },
+    });
+  };
+
+  const doDeleteByFilter = async () => {
+    try {
+      const r = await api.deleteDocumentsByFilter(dim, filters);
+      setMatchAllOpen(false);
+      afterDelete(r);
+    } catch (e) {
+      message.error(`删除失败：${String(e)}`);
+    }
   };
 
   // 拖拽导入（FR-101）：Tauri webview 原生 drag-drop 事件携带文件系统路径
@@ -140,6 +188,15 @@ export default function Library() {
     { title: "上传时间", dataIndex: "uploaded_at", width: 165, render: fmt },
     { title: "文件创建", dataIndex: "file_created_at", width: 165, render: fmt },
     { title: "内容日期", dataIndex: "content_date", width: 110, render: (d) => d ?? "—" },
+    {
+      title: "操作",
+      width: 80,
+      render: (_: unknown, r: DocListItem) => (
+        <Button type="link" danger size="small" onClick={() => confirmDelete([r.id])}>
+          删除
+        </Button>
+      ),
+    },
   ];
 
   return (
@@ -148,6 +205,21 @@ export default function Library() {
         <Typography.Title level={4} style={{ margin: 0 }}>资料库</Typography.Title>
         <Button type="primary" icon={<UploadOutlined />} disabled={!IN_TAURI} onClick={pickAndUpload}>
           上传文件
+        </Button>
+        <Button
+          danger
+          disabled={selectedRowKeys.length === 0}
+          onClick={() => confirmDelete(selectedRowKeys.map(Number))}
+        >
+          删除所选 ({selectedRowKeys.length})
+        </Button>
+        <Button
+          danger
+          disabled={!hasFilter || total === 0}
+          title={hasFilter ? undefined : "请先筛选后再批量删除"}
+          onClick={() => { setConfirmText(""); setMatchAllOpen(true); }}
+        >
+          删除全部匹配 ({total})
         </Button>
         <Typography.Text type="secondary">
           <InboxOutlined /> 或直接把 md / txt / pdf / docx 拖进窗口
@@ -193,6 +265,11 @@ export default function Library() {
       ) : (
         <Table
           rowKey="id"
+          rowSelection={{
+            selectedRowKeys,
+            onChange: setSelectedRowKeys,
+            preserveSelectedRowKeys: true,
+          }}
           size="middle"
           loading={docs.isLoading}
           dataSource={docs.data?.items ?? []}
@@ -206,6 +283,26 @@ export default function Library() {
           }}
         />
       )}
+      <Modal
+        open={matchAllOpen}
+        title="删除全部匹配筛选的文档"
+        okText="删除"
+        okButtonProps={{ danger: true, disabled: confirmText !== String(total) }}
+        cancelText="取消"
+        onOk={doDeleteByFilter}
+        onCancel={() => setMatchAllOpen(false)}
+      >
+        <Typography.Paragraph>
+          将删除符合当前筛选的全部 <b>{total}</b> 项（跨所有页）。此操作不可撤销，
+          含其分块 / 向量 / 标签关联；会话还会删除全部消息。
+        </Typography.Paragraph>
+        <Typography.Paragraph>请输入 <b>{total}</b> 以确认：</Typography.Paragraph>
+        <Input
+          value={confirmText}
+          onChange={(e) => setConfirmText(e.target.value)}
+          placeholder="输入条数"
+        />
+      </Modal>
     </Space>
   );
 }
