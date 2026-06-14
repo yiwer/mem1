@@ -45,6 +45,8 @@ pub fn doc_centroids(db: &Db) -> Result<HashMap<i64, Vec<f32>>> {
             for x in sum.iter_mut() {
                 *x /= n as f32;
             }
+            // 零向量质心（罕见：embedding 恰好抵消）：norm=0 时不归一，按全零插入。
+            // 契约：下游相似边对全零质心点积 = 0 < TAU → 不连边；该文档仍是图节点（仅无方向信号）。
             let norm = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
             if norm > 0.0 {
                 for x in sum.iter_mut() {
