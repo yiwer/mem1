@@ -1,5 +1,6 @@
 mod commands;
 mod commands_data;
+mod commands_graph;
 mod commands_llm;
 mod commands_mcp;
 mod commands_qa;
@@ -233,6 +234,8 @@ pub fn run() {
             commands_data::restart_app,
             commands_data::delete_documents,
             commands_data::delete_documents_by_filter,
+            commands_graph::graph_build,
+            commands_graph::graph_data,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
