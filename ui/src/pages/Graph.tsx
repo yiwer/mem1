@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { App as AntApp, Button, Card, Empty, Segmented, Slider, Space, Tag, Typography } from "antd";
+import { App as AntApp, Button, Card, Empty, Segmented, Slider, Space, Spin, Tag, Typography } from "antd";
 import ForceGraph2D from "react-force-graph-2d";
 import type { NodeObject } from "react-force-graph-2d";
 import { useQuery } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ export default function Graph() {
   const [minWeight, setMinWeight] = useState(0);
   const [sel, setSel] = useState<GraphNode | null>(null);
 
+  // dim/filters 当前固定（全局图、无筛选）；将来接入筛选 UI 时在此扩展。
   const dim: DateDim = "uploaded";
   const filters: DocFilters = useMemo(() => ({}), []);
 
@@ -78,6 +79,8 @@ export default function Graph() {
   };
 
   if (!IN_TAURI) return <Empty description="浏览器预览模式无后端数据" />;
+  if (q.isLoading) return <div style={{ textAlign: "center", marginTop: 64 }}><Spin /></div>;
+  if (q.isError) return <Empty description={`图谱加载失败：${String(q.error)}`} />;
 
   const empty = (q.data?.nodes.length ?? 0) === 0;
   const noEdges = (q.data?.edges.length ?? 0) === 0;
@@ -92,6 +95,7 @@ export default function Graph() {
           value={view}
           onChange={(v) => setView(v as "global" | "local")}
           disabled={view === "global" && !sel}
+          title={view === "global" && !sel ? "点击图中节点后可切换至局部视图" : undefined}
         />
         <Space>
           <Typography.Text type="secondary">边权重 ≥</Typography.Text>
