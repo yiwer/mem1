@@ -39,6 +39,7 @@ export default function Library() {
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
   const [matchAllOpen, setMatchAllOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const filters = useMemo(
     () => ({
@@ -123,12 +124,15 @@ export default function Library() {
   };
 
   const doDeleteByFilter = async () => {
+    setDeleting(true);
     try {
       const r = await api.deleteDocumentsByFilter(dim, filters);
       setMatchAllOpen(false);
       afterDelete(r);
     } catch (e) {
       message.error(`删除失败：${String(e)}`);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -289,6 +293,7 @@ export default function Library() {
         okText="删除"
         okButtonProps={{ danger: true, disabled: confirmText !== String(total) }}
         cancelText="取消"
+        confirmLoading={deleting}
         onOk={doDeleteByFilter}
         onCancel={() => setMatchAllOpen(false)}
       >
