@@ -2,7 +2,7 @@
 //! 所有边 origin='ai'，存于独立 edges 表；不触碰 doc_tags/用户结构（FR-404 天然满足）。
 
 pub mod build;
-// pub mod query;  // T7 新增
+pub mod query;
 
 /// 每文档相似边的近邻上限。
 pub const SIMILAR_TOP_K: usize = 8;
