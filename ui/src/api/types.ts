@@ -23,6 +23,9 @@ export interface DocListItem {
 
 export interface DocPage { items: DocListItem[]; total: number }
 
+export interface DeleteFailure { doc_id: number; error: string }
+export interface DeleteOutcome { deleted: number; failed: DeleteFailure[] }
+
 export interface DocTag { tag_id: number; name: string; origin: "user" | "ai"; status: string }
 
 export interface DocDetail {

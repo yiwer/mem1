@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DocDetail, DocFilters, DocPage, IngestJobRow,
+  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, IngestJobRow,
   McpOverview, ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent, ReembedEstimate,
   SearchFilters, SearchMode, SearchOutput, SettingsOverview, TagCount, TaskModels, UploadOutcome,
   UsageSummary,
@@ -13,6 +13,10 @@ export const api = {
   getDocument: (id: number) => invoke<DocDetail>("get_document", { id }),
   setDocumentMeta: (id: number, title: string, contentDate: string | null, note: string | null) =>
     invoke<void>("set_document_meta", { id, title, contentDate, note }),
+  deleteDocuments: (ids: number[]) =>
+    invoke<DeleteOutcome>("delete_documents", { ids }),
+  deleteDocumentsByFilter: (dim: DateDim, filters: DocFilters) =>
+    invoke<DeleteOutcome>("delete_documents_by_filter", { dim, filters }),
   setUserTags: (id: number, tagNames: string[]) => invoke<void>("set_user_tags", { id, tagNames }),
   listAllTags: () => invoke<TagCount[]>("list_all_tags"),
   listIngestJobs: (limit: number) => invoke<IngestJobRow[]>("list_ingest_jobs", { limit }),
