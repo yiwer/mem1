@@ -189,6 +189,7 @@ pub fn run() {
                 let mut jobs = core.jobs.lock().unwrap();
                 jobs.register("ingest", pipeline::ingest_handler(core.clone()));
                 jobs.register("reembed", reembed::reembed_handler(core.clone()));
+                jobs.register("graph_build", mem1_core::graph::build::graph_build_handler());
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));

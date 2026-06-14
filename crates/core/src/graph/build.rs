@@ -1,7 +1,10 @@
 use crate::db::Db;
 use crate::graph::{BuildStats, OVERGENERAL_TAG_DOCS, SIMILAR_TAU, SIMILAR_TOP_K};
+use crate::jobs::runner::{Handler, JobCtx};
+use crate::jobs::Job;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// 读回各文档的 chunk 向量并求归一质心。vec_chunks 不存在（从未配 embedding）→ 空表。
 /// 向量以 f32 LE blob 存储（sqlite-vec vec0，探针已证可 SELECT 读回）。
@@ -177,4 +180,27 @@ pub fn build_graph(db: &Db) -> Result<BuildStats> {
         Ok(())
     })?;
     Ok(stats)
+}
+
+/// graph_build job handler（kind = "graph_build"）：仅需 db，从 ctx 取。
+pub fn graph_build_handler() -> Handler {
+    Arc::new(|ctx: &JobCtx, _job: &Job| {
+        build_graph(&ctx.db)?;
+        Ok(())
+    })
+}
+
+/// 防重入队（同 reembed 守卫）。返回 job id；已有活跃 graph_build 时返回 None。
+pub fn enqueue_graph_build(db: &Db) -> Result<Option<i64>> {
+    let active: i64 = db.read(|c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM jobs WHERE kind='graph_build' AND status IN ('queued','running')",
+            [],
+            |r| r.get(0),
+        )?)
+    })?;
+    if active > 0 {
+        return Ok(None);
+    }
+    Ok(Some(crate::jobs::enqueue(db, "graph_build", &serde_json::json!({}))?))
 }

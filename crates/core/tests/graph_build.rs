@@ -222,3 +222,12 @@ fn build_graph_preserves_user_edges() {
     build::build_graph(&db).unwrap();
     assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE origin='user'"), 1, "user 边不被清");
 }
+
+#[test]
+fn enqueue_graph_build_guards_reentry() {
+    let (_d, db) = setup();
+    let id1 = build::enqueue_graph_build(&db).unwrap();
+    assert!(id1.is_some(), "首次应入队");
+    let id2 = build::enqueue_graph_build(&db).unwrap();
+    assert!(id2.is_none(), "活跃任务在时不应重复入队");
+}
