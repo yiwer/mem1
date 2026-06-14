@@ -191,3 +191,23 @@ fn delete_missing_is_noop_and_idempotent() {
     assert!(delete::delete_document(&db, &data, id).unwrap(), "首删 → true");
     assert!(!delete::delete_document(&db, &data, id).unwrap(), "重删安全 → false");
 }
+
+#[test]
+fn batch_deletes_all_and_counts() {
+    let (_d, data, db) = setup();
+    let a = seed_ingested(&db, "a", "x");
+    let b = seed_ingested(&db, "b", "y");
+    let out = delete::delete_documents(&db, &data, &[a, b]).unwrap();
+    assert_eq!(out.deleted, 2);
+    assert!(out.failed.is_empty());
+    assert_eq!(count(&db, "SELECT count(*) FROM documents WHERE id IN (?1)", a), 0);
+}
+
+#[test]
+fn batch_skips_missing_without_failing() {
+    let (_d, data, db) = setup();
+    let a = seed_ingested(&db, "a", "x");
+    let out = delete::delete_documents(&db, &data, &[a, 99999]).unwrap();
+    assert_eq!(out.deleted, 1, "缺失 id 不计入 deleted");
+    assert!(out.failed.is_empty(), "缺失 id 是 no-op，不算失败");
+}

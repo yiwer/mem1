@@ -114,3 +114,17 @@ pub fn delete_document(db: &Db, data: &DataDir, doc_id: i64) -> Result<bool> {
         }
     }
 }
+
+/// 批量删除：逐条事务，单篇失败不影响其余，汇总结果。
+/// 缺失 id 为 no-op（不计入 deleted，也不算 failed）。
+pub fn delete_documents(db: &Db, data: &DataDir, ids: &[i64]) -> Result<DeleteOutcome> {
+    let mut out = DeleteOutcome::default();
+    for &id in ids {
+        match delete_document(db, data, id) {
+            Ok(true) => out.deleted += 1,
+            Ok(false) => {}
+            Err(e) => out.failed.push(DeleteFailure { doc_id: id, error: format!("{e:#}") }),
+        }
+    }
+    Ok(out)
+}
