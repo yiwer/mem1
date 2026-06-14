@@ -200,7 +200,8 @@ fn batch_deletes_all_and_counts() {
     let out = delete::delete_documents(&db, &data, &[a, b]).unwrap();
     assert_eq!(out.deleted, 2);
     assert!(out.failed.is_empty());
-    assert_eq!(count(&db, "SELECT count(*) FROM documents WHERE id IN (?1)", a), 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM documents WHERE id=?1", a), 0, "a 已删");
+    assert_eq!(count(&db, "SELECT count(*) FROM documents WHERE id=?1", b), 0, "b 已删");
 }
 
 #[test]
