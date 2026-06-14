@@ -70,14 +70,15 @@ pub struct DocFilters {
 }
 
 impl DocFilters {
-    /// 是否无任何筛选条件（match-all 护栏：空筛选 = 全库，禁止按筛选批删）。
-    pub fn is_empty(&self) -> bool {
-        self.sources.is_empty()
-            && self.tag_id.is_none()
-            && self.date_from_ms.is_none()
-            && self.date_to_ms.is_none()
-            && self.date_from_iso.is_none()
-            && self.date_to_iso.is_none()
+    /// 是否无「对该维度生效」的筛选条件（match-all 护栏）。
+    /// 必须按 dim 选择日期字段，与 build_where 的字段选择一致——否则「日期字段
+    /// 配错维度」会绕过护栏却匹配全库（评审 I1）。
+    pub fn is_empty(&self, dim: DateDim) -> bool {
+        let date_active = match dim {
+            DateDim::ContentDate => self.date_from_iso.is_some() || self.date_to_iso.is_some(),
+            _ => self.date_from_ms.is_some() || self.date_to_ms.is_some(),
+        };
+        self.sources.is_empty() && self.tag_id.is_none() && !date_active
     }
 }
 

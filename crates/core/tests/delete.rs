@@ -277,3 +277,53 @@ fn ids_by_filter_matches_list_total() {
     let (_, total) = documents::list(&db, DateDim::Uploaded, &f, 1, 10).unwrap();
     assert_eq!(ids.len() as i64, total, "ids_by_filter 必须与 list.total 同集合");
 }
+
+#[test]
+fn delete_by_filter_rejects_date_field_wrong_dim() {
+    // date_from_iso 只在 ContentDate 维度生效；配 Uploaded 维度 → 无效筛选，
+    // 护栏必须拒绝（否则会匹配全库）。评审 I1 回归。
+    let (_d, data, db) = setup();
+    seed_ingested(&db, "x", "y");
+    let f = DocFilters { date_from_iso: Some("2026-01-01".into()), ..Default::default() };
+    let err = delete::delete_by_filter(&db, &data, DateDim::Uploaded, &f).unwrap_err();
+    assert!(format!("{err:#}").contains("至少一个筛选"), "日期字段配错维度应被拒绝");
+    let n: i64 =
+        db.read(|c| Ok(c.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(n, 1, "拒绝后零删除");
+}
+
+#[test]
+fn ids_by_filter_matches_list_total_with_tag() {
+    // 标签 EXISTS 分支：ids_by_filter 与 list.total 必须同集合（count==delete-set 不变量）。
+    let (_d, _data, db) = setup();
+    let tagged = seed_upload(&db, "有标签", "h1");
+    seed_upload(&db, "无标签", "h2");
+    db.write(move |c| {
+        c.execute("INSERT INTO tags(name, created_at) VALUES ('rust', 0)", [])?;
+        c.execute(
+            "INSERT INTO doc_tags(doc_id, tag_id, origin, status, created_at)
+             VALUES (?1, 1, 'user', 'confirmed', 0)",
+            [tagged],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let f = DocFilters { tag_id: Some(1), ..Default::default() };
+    let ids = documents::ids_by_filter(&db, DateDim::Uploaded, &f).unwrap();
+    let (_, total) = documents::list(&db, DateDim::Uploaded, &f, 1, 10).unwrap();
+    assert_eq!(ids.len() as i64, total, "标签筛选下 ids_by_filter 必须与 list.total 同集合");
+    assert_eq!(ids, vec![tagged], "只应命中带标签的文档");
+}
+
+#[test]
+fn delete_by_filter_purges_derived_data() {
+    // 按筛选删除必须级联清派生数据（不仅删 documents 行）——经由 delete_documents→delete_document。
+    let (_d, data, db) = setup();
+    let id = seed_ingested(&db, "向量检索", "向量检索的原理是相似度。"); // source=upload, 含 chunk
+    let f = DocFilters { sources: vec!["upload".into()], ..Default::default() };
+    assert_eq!(fts::search(&db, "向量", &no_filters(), 10).unwrap().len(), 1);
+    let out = delete::delete_by_filter(&db, &data, DateDim::Uploaded, &f).unwrap();
+    assert_eq!(out.deleted, 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM chunks WHERE doc_id=?1", id), 0, "chunks 应级联删除");
+    assert!(fts::search(&db, "向量", &no_filters(), 10).unwrap().is_empty(), "FTS 应无残留");
+}

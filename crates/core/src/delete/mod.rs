@@ -138,7 +138,7 @@ pub fn delete_by_filter(
     dim: DateDim,
     filters: &DocFilters,
 ) -> Result<DeleteOutcome> {
-    if filters.is_empty() {
+    if filters.is_empty(dim) {
         anyhow::bail!("拒绝：删除全部匹配需至少一个筛选条件");
     }
     let ids = crate::db::documents::ids_by_filter(db, dim, filters)?;
