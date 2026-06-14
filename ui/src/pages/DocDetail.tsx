@@ -7,7 +7,7 @@ import dayjs from "dayjs";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/commands";
 import { STATUS_LABEL } from "../api/types";
 import { moderationHint } from "../api/moderation";
@@ -58,8 +58,9 @@ export default function DocDetailPage() {
     return Number.isFinite(a) && Number.isFinite(b) && b > a ? [a, b] : null;
   }, [sp]);
 
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const qc = useQueryClient();
+  const nav = useNavigate();
   const q = useQuery({
     queryKey: ["document", id],
     queryFn: () => api.getDocument(id),
@@ -109,8 +110,33 @@ export default function DocDetailPage() {
     onError: (e) => message.error(String(e)),
   });
 
+  const onDelete = () => {
+    modal.confirm({
+      title: "确认删除该文档？此操作不可撤销。",
+      content: "同时删除其分块 / 向量 / 标签关联；会话还会删除全部消息。",
+      okText: "删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          await api.deleteDocuments([id]);
+          message.success("已删除");
+          qc.invalidateQueries({ queryKey: ["documents"] });
+          nav("/library");
+        } catch (e) {
+          message.error(`删除失败：${String(e)}`);
+        }
+      },
+    });
+  };
+
   if (q.isError) {
-    return <Typography.Text type="danger">加载失败：{String(q.error)}</Typography.Text>;
+    return (
+      <Space orientation="vertical" size="middle">
+        <Typography.Text type="secondary">文档不存在或已被删除。</Typography.Text>
+        <Button onClick={() => nav("/library")}>返回资料库</Button>
+      </Space>
+    );
   }
   if (!q.data) return <Typography.Text type="secondary">加载中…</Typography.Text>;
   const d = q.data;
@@ -133,22 +159,25 @@ export default function DocDetailPage() {
         <Card
           title={<Space>{d.title}<Badge status={st.color as never} text={st.text} /></Space>}
           extra={
-            d.status === "failed" && (
-              <Button
-                onClick={() =>
-                  api
-                    .retryIngest(id)
-                    .then(() => {
-                      message.info("已重新入队");
-                      qc.invalidateQueries({ queryKey: ["document", id] });
-                      qc.invalidateQueries({ queryKey: ["jobs"] });
-                    })
-                    .catch((e) => message.error(`重试失败：${String(e)}`))
-                }
-              >
-                重试摄取
-              </Button>
-            )
+            <Space>
+              {d.status === "failed" && (
+                <Button
+                  onClick={() =>
+                    api
+                      .retryIngest(id)
+                      .then(() => {
+                        message.info("已重新入队");
+                        qc.invalidateQueries({ queryKey: ["document", id] });
+                        qc.invalidateQueries({ queryKey: ["jobs"] });
+                      })
+                      .catch((e) => message.error(`重试失败：${String(e)}`))
+                  }
+                >
+                  重试摄取
+                </Button>
+              )}
+              <Button danger onClick={onDelete}>删除</Button>
+            </Space>
           }
         >
           {d.text ? (
