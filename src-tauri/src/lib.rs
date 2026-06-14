@@ -230,6 +230,8 @@ pub fn run() {
             commands_mcp::set_mcp_config,
             commands_data::migrate_data_dir,
             commands_data::restart_app,
+            commands_data::delete_documents,
+            commands_data::delete_documents_by_filter,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

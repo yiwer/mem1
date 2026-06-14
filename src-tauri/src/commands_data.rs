@@ -1,4 +1,6 @@
 use crate::AppState;
+use mem1_core::db::documents::{DateDim, DocFilters};
+use mem1_core::delete::{self, DeleteOutcome};
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
@@ -110,4 +112,35 @@ pub async fn migrate_data_dir(
 #[tauri::command]
 pub fn restart_app(app: tauri::AppHandle) {
     app.restart();
+}
+
+/// 删除指定文档（单条 / 批量多选）。逐条事务，部分成功汇总。
+#[tauri::command]
+pub async fn delete_documents(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> CmdResult<DeleteOutcome> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        delete::delete_documents(&core.db, &core.data, &ids)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// 删除符合当前筛选的全部文档（match-all，跨页）。空筛选由核心拒绝（护栏）。
+#[tauri::command]
+pub async fn delete_documents_by_filter(
+    state: State<'_, AppState>,
+    dim: DateDim,
+    filters: DocFilters,
+) -> CmdResult<DeleteOutcome> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        delete::delete_by_filter(&core.db, &core.data, dim, &filters)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
