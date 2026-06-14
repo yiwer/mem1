@@ -1,4 +1,4 @@
-use mem1_core::db::documents::{self, DateDim, NewUpload};
+use mem1_core::db::documents::{self, DateDim, DocFilters, NewUpload};
 use mem1_core::db::Db;
 use mem1_core::delete;
 use mem1_core::paths::DataDir;
@@ -31,6 +31,35 @@ fn seed_ingested(db: &Db, title: &str, chunk_text: &str) -> i64 {
             rusqlite::params![id, text, toks, len],
         )?;
         Ok(id)
+    })
+    .unwrap()
+}
+
+fn seed_upload(db: &Db, title: &str, hash: &str) -> i64 {
+    documents::insert_upload(
+        db,
+        NewUpload {
+            title: title.into(),
+            file_name: format!("{title}.md"),
+            file_ext: "md".into(),
+            content_hash: hash.into(),
+            attachment_path: format!("attachments/aa/{hash}.md"),
+            file_created_at: None,
+            uploaded_at: 1000,
+        },
+    )
+    .unwrap()
+}
+
+fn seed_source(db: &Db, title: &str, source: &str) -> i64 {
+    let (title, source) = (title.to_string(), source.to_string());
+    db.write(move |c| {
+        c.execute(
+            "INSERT INTO documents(source, title, status, uploaded_at, created_at, updated_at)
+             VALUES (?1, ?2, 'ready', 1000, 1000, 1000)",
+            rusqlite::params![source, title],
+        )?;
+        Ok(c.last_insert_rowid())
     })
     .unwrap()
 }
@@ -211,4 +240,40 @@ fn batch_skips_missing_without_failing() {
     let out = delete::delete_documents(&db, &data, &[a, 99999]).unwrap();
     assert_eq!(out.deleted, 1, "缺失 id 不计入 deleted");
     assert!(out.failed.is_empty(), "缺失 id 是 no-op，不算失败");
+}
+
+#[test]
+fn delete_by_filter_only_matches() {
+    let (_d, data, db) = setup();
+    seed_upload(&db, "上传", "h1"); // source=upload
+    seed_source(&db, "笔记", "note"); // source=note
+    let f = DocFilters { sources: vec!["upload".into()], ..Default::default() };
+    let out = delete::delete_by_filter(&db, &data, DateDim::Uploaded, &f).unwrap();
+    assert_eq!(out.deleted, 1);
+    let remaining: i64 =
+        db.read(|c| Ok(c.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(remaining, 1, "仅 upload 被删，note 保留");
+}
+
+#[test]
+fn delete_by_filter_rejects_empty() {
+    let (_d, data, db) = setup();
+    seed_ingested(&db, "x", "y");
+    let err = delete::delete_by_filter(&db, &data, DateDim::Uploaded, &DocFilters::default())
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("至少一个筛选"), "空筛选必须拒绝");
+    let n: i64 =
+        db.read(|c| Ok(c.query_row("SELECT count(*) FROM documents", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(n, 1, "拒绝后零删除");
+}
+
+#[test]
+fn ids_by_filter_matches_list_total() {
+    let (_d, _data, db) = setup();
+    seed_upload(&db, "u1", "h1");
+    seed_upload(&db, "u2", "h2");
+    let f = DocFilters { sources: vec!["upload".into()], ..Default::default() };
+    let ids = documents::ids_by_filter(&db, DateDim::Uploaded, &f).unwrap();
+    let (_, total) = documents::list(&db, DateDim::Uploaded, &f, 1, 10).unwrap();
+    assert_eq!(ids.len() as i64, total, "ids_by_filter 必须与 list.total 同集合");
 }

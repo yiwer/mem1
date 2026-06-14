@@ -69,6 +69,18 @@ pub struct DocFilters {
     pub date_to_iso: Option<String>,
 }
 
+impl DocFilters {
+    /// 是否无任何筛选条件（match-all 护栏：空筛选 = 全库，禁止按筛选批删）。
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+            && self.tag_id.is_none()
+            && self.date_from_ms.is_none()
+            && self.date_to_ms.is_none()
+            && self.date_from_iso.is_none()
+            && self.date_to_iso.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DocListItem {
     pub id: i64,
@@ -161,6 +173,66 @@ pub fn set_meta(
     })
 }
 
+/// 构造列表/计数/批删共用的 WHERE 子句与绑定参数。
+/// `list`（分页展示）与 `ids_by_filter`（按筛选批删）共用，
+/// 确保「界面看到的集合 == 删除的集合」。表别名固定为 `d`。
+fn build_where(dim: DateDim, f: &DocFilters) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+    let mut wheres = vec!["1=1".to_string()];
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
+    if !f.sources.is_empty() {
+        let ph = vec!["?"; f.sources.len()].join(",");
+        wheres.push(format!("d.source IN ({ph})"));
+        for s in &f.sources {
+            params.push(Box::new(s.clone()));
+        }
+    }
+    if let Some(tag) = f.tag_id {
+        wheres.push(
+            "EXISTS(SELECT 1 FROM doc_tags dt WHERE dt.doc_id=d.id AND dt.tag_id=? \
+             AND dt.status='confirmed')"
+                .into(),
+        );
+        params.push(Box::new(tag));
+    }
+    match dim {
+        DateDim::ContentDate => {
+            if let Some(from) = &f.date_from_iso {
+                wheres.push("d.content_date >= ?".into());
+                params.push(Box::new(from.clone()));
+            }
+            if let Some(to) = &f.date_to_iso {
+                wheres.push("d.content_date <= ?".into());
+                params.push(Box::new(to.clone()));
+            }
+        }
+        _ => {
+            let col = dim.order_expr();
+            if let Some(from) = f.date_from_ms {
+                wheres.push(format!("{col} >= ?"));
+                params.push(Box::new(from));
+            }
+            if let Some(to) = f.date_to_ms {
+                wheres.push(format!("{col} <= ?"));
+                params.push(Box::new(to));
+            }
+        }
+    }
+    (wheres.join(" AND "), params)
+}
+
+/// 返回符合筛选的全部文档 id（不分页）——match-all 批删用。
+pub fn ids_by_filter(db: &Db, dim: DateDim, filters: &DocFilters) -> Result<Vec<i64>> {
+    let f = filters.clone();
+    db.read(move |c| {
+        let (where_sql, params) = build_where(dim, &f);
+        let mut stmt = c.prepare(&format!("SELECT d.id FROM documents d WHERE {where_sql}"))?;
+        let ids = stmt
+            .query_map(rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())), |r| r.get(0))?
+            .collect::<std::result::Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    })
+}
+
 /// 分页列表。page 从 1 起。返回 (items, total)。
 pub fn list(
     db: &Db,
@@ -172,49 +244,7 @@ pub fn list(
     let f = filters.clone();
     db.read(move |c| {
         let order = dim.order_expr();
-        let mut wheres = vec!["1=1".to_string()];
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
-        if !f.sources.is_empty() {
-            let ph = vec!["?"; f.sources.len()].join(",");
-            wheres.push(format!("d.source IN ({ph})"));
-            for s in &f.sources {
-                params.push(Box::new(s.clone()));
-            }
-        }
-        if let Some(tag) = f.tag_id {
-            wheres.push(
-                "EXISTS(SELECT 1 FROM doc_tags dt WHERE dt.doc_id=d.id AND dt.tag_id=? \
-                 AND dt.status='confirmed')"
-                    .into(),
-            );
-            params.push(Box::new(tag));
-        }
-        // ContentDate 维度：ISO 字符串比较（字典序即日期序，无时区折算）。
-        // 其他维度：Unix ms 数值比较。
-        match dim {
-            DateDim::ContentDate => {
-                if let Some(from) = &f.date_from_iso {
-                    wheres.push("d.content_date >= ?".into());
-                    params.push(Box::new(from.clone()));
-                }
-                if let Some(to) = &f.date_to_iso {
-                    wheres.push("d.content_date <= ?".into());
-                    params.push(Box::new(to.clone()));
-                }
-            }
-            _ => {
-                let col = dim.order_expr();
-                if let Some(from) = f.date_from_ms {
-                    wheres.push(format!("{col} >= ?"));
-                    params.push(Box::new(from));
-                }
-                if let Some(to) = f.date_to_ms {
-                    wheres.push(format!("{col} <= ?"));
-                    params.push(Box::new(to));
-                }
-            }
-        }
-        let where_sql = wheres.join(" AND ");
+        let (where_sql, mut params) = build_where(dim, &f);
 
         let total: i64 = c.query_row(
             &format!("SELECT count(*) FROM documents d WHERE {where_sql}"),

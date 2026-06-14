@@ -2,6 +2,7 @@
 //! 关键不变量：recursive_triggers=OFF，故必须显式 DELETE chunks 维护 FTS，
 //! 不可依赖 documents 的 ON DELETE CASCADE 连带删 chunks（级联不触发 chunks_ad）。
 
+use crate::db::documents::{DateDim, DocFilters};
 use crate::db::Db;
 use crate::paths::DataDir;
 use anyhow::Result;
@@ -127,4 +128,19 @@ pub fn delete_documents(db: &Db, data: &DataDir, ids: &[i64]) -> Result<DeleteOu
         }
     }
     Ok(out)
+}
+
+/// 按筛选删全部匹配（跨页）。空筛选 → Err（match-all 护栏后端兜底，杜绝清空全库）。
+/// 收集匹配 id 为快照；收集后新增的文档不在内，不会误删。
+pub fn delete_by_filter(
+    db: &Db,
+    data: &DataDir,
+    dim: DateDim,
+    filters: &DocFilters,
+) -> Result<DeleteOutcome> {
+    if filters.is_empty() {
+        anyhow::bail!("拒绝：删除全部匹配需至少一个筛选条件");
+    }
+    let ids = crate::db::documents::ids_by_filter(db, dim, filters)?;
+    delete_documents(db, data, &ids)
 }
