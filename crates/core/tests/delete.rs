@@ -1,5 +1,4 @@
-#[allow(unused_imports)]
-use mem1_core::db::documents::{self, DateDim, DocFilters, NewUpload};
+use mem1_core::db::documents::{self, DateDim, NewUpload};
 use mem1_core::db::Db;
 use mem1_core::delete;
 use mem1_core::paths::DataDir;
@@ -36,38 +35,6 @@ fn seed_ingested(db: &Db, title: &str, chunk_text: &str) -> i64 {
     .unwrap()
 }
 
-#[allow(dead_code)]
-fn seed_upload(db: &Db, title: &str, hash: &str) -> i64 {
-    documents::insert_upload(
-        db,
-        NewUpload {
-            title: title.into(),
-            file_name: format!("{title}.md"),
-            file_ext: "md".into(),
-            content_hash: hash.into(),
-            attachment_path: format!("attachments/aa/{hash}.md"),
-            file_created_at: None,
-            uploaded_at: 1000,
-        },
-    )
-    .unwrap()
-}
-
-#[allow(dead_code)]
-fn seed_source(db: &Db, title: &str, source: &str) -> i64 {
-    let (title, source) = (title.to_string(), source.to_string());
-    db.write(move |c| {
-        c.execute(
-            "INSERT INTO documents(source, title, status, uploaded_at, created_at, updated_at)
-             VALUES (?1, ?2, 'ready', 1000, 1000, 1000)",
-            rusqlite::params![source, title],
-        )?;
-        Ok(c.last_insert_rowid())
-    })
-    .unwrap()
-}
-
-#[allow(dead_code)]
 fn no_filters() -> SearchFilters {
     SearchFilters { date_dim: DateDim::Uploaded, ..Default::default() }
 }

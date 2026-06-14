@@ -82,10 +82,11 @@ pub fn delete_document(db: &Db, data: &DataDir, doc_id: i64) -> Result<bool> {
             }
         }
 
-        // 7. 清该文档 queued/paused 的 ingest 任务（running 不动，任其优雅失败）
+        // 7. 清该文档 queued/paused 的 ingest 任务（running 不动，任其优雅失败）。
+        //    json_valid 守卫：极个别损坏/遗留的非法 JSON payload 行不应阻断整篇删除。
         tx.execute(
             "DELETE FROM jobs WHERE kind='ingest' \
-             AND json_extract(payload,'$.doc_id')=?1 \
+             AND json_valid(payload) AND json_extract(payload,'$.doc_id')=?1 \
              AND status IN ('queued','paused')",
             [doc_id],
         )?;
@@ -100,13 +101,13 @@ pub fn delete_document(db: &Db, data: &DataDir, doc_id: i64) -> Result<bool> {
         Some(rel) => {
             if let Some(rel) = rel {
                 let path = data.root().join(&rel);
-                if let Err(e) = std::fs::remove_file(&path) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        tracing::warn!(
-                            path = %path.display(), error = %e,
-                            "删除附件文件失败（库已一致，残留无害）"
-                        );
-                    }
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(
+                        path = %path.display(), error = %e,
+                        "删除附件文件失败（库已一致，残留无害）"
+                    );
                 }
             }
             Ok(true)
