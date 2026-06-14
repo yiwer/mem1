@@ -478,13 +478,24 @@ fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> 
 不要任何解释或代码块标记。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
+    // 512 而非 100：推理/混合模型（如 deepseek-v4-flash、qwen3 思考态）非流式会先产出
+    // 推理 token，预算太小会在正文开始前耗尽 → content 为空。512 给正文留足空间，
+    // 「≤5 个短标签」的提示词仍约束实际产出量（验收实证）。
     let raw = core.llm.chat_once(
         &resolved, "tagging",
         &[ChatMessage { role: "user".into(), content: prompt }],
-        Some(100),
+        Some(512),
     )?;
-    let names = parse_tag_array(&raw)
-        .ok_or_else(|| anyhow::anyhow!("标签解析失败，模型输出: {}", head_chars(&raw, 120)))?;
+    let names = parse_tag_array(&raw).ok_or_else(|| {
+        if raw.trim().is_empty() {
+            anyhow::anyhow!(
+                "标签模型返回空内容（多为推理型模型在 max_tokens 内未产出正文，\
+                 或该模型不支持非流式输出）——可在设置改用非推理模型"
+            )
+        } else {
+            anyhow::anyhow!("标签解析失败，模型输出: {}", head_chars(&raw, 120))
+        }
+    })?;
     anyhow::ensure!(!names.is_empty(), "模型未给出任何标签");
     crate::db::tags::ai_suggest_tags(&core.db, doc_id, &names)?;
     Ok(())
@@ -519,10 +530,11 @@ fn stage_summary(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<
         "用中文为以下内容写一段不超过 150 字的摘要，直接输出摘要正文，不要任何前缀。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
+    // 512：与 tag 同理给推理型模型留正文空间（「≤150 字」提示词约束实际长度）
     let summary = core.llm.chat_once(
         &resolved, "summary",
         &[ChatMessage { role: "user".into(), content: prompt }],
-        Some(300),
+        Some(512),
     )?;
     let summary = summary.trim().to_string();
     anyhow::ensure!(!summary.is_empty(), "模型返回空摘要");
