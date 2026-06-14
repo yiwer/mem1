@@ -1,0 +1,65 @@
+use crate::db::Db;
+use crate::graph::{BuildStats, OVERGENERAL_TAG_DOCS, SIMILAR_TAU, SIMILAR_TOP_K};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+
+/// 读回各文档的 chunk 向量并求归一质心。vec_chunks 不存在（从未配 embedding）→ 空表。
+/// 向量以 f32 LE blob 存储（sqlite-vec vec0，探针已证可 SELECT 读回）。
+pub fn doc_centroids(db: &Db) -> Result<HashMap<i64, Vec<f32>>> {
+    db.read(|c| {
+        let exists: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='vec_chunks'",
+            [],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = c.prepare(
+            "SELECT c.doc_id, v.embedding FROM chunks c JOIN vec_chunks v ON v.chunk_id = c.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut sums: HashMap<i64, (Vec<f32>, usize)> = HashMap::new();
+        for row in rows {
+            let (doc_id, blob) = row?;
+            let v: Vec<f32> = blob
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            let entry = sums.entry(doc_id).or_insert_with(|| (vec![0.0; v.len()], 0));
+            if entry.0.len() != v.len() {
+                continue;
+            }
+            for (acc, x) in entry.0.iter_mut().zip(v.iter()) {
+                *acc += x;
+            }
+            entry.1 += 1;
+        }
+        let mut out = HashMap::new();
+        for (doc_id, (mut sum, n)) in sums {
+            if n == 0 {
+                continue;
+            }
+            for x in sum.iter_mut() {
+                *x /= n as f32;
+            }
+            let norm = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if norm > 0.0 {
+                for x in sum.iter_mut() {
+                    *x /= norm;
+                }
+            }
+            out.insert(doc_id, sum);
+        }
+        Ok(out)
+    })
+}
+
+// 占位（Task 5 实装编排）。先让后续任务的测试文件编译。
+pub fn build_graph(db: &Db) -> Result<BuildStats> {
+    let _ = (db, SIMILAR_TOP_K, SIMILAR_TAU, OVERGENERAL_TAG_DOCS);
+    let _: HashSet<i64> = HashSet::new();
+    unimplemented!()
+}
