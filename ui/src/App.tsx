@@ -1,6 +1,6 @@
 import { Layout, Menu } from "antd";
 import {
-  CommentOutlined, DatabaseOutlined, FileSearchOutlined, SettingOutlined, ToolOutlined,
+  CommentOutlined, DatabaseOutlined, DeploymentUnitOutlined, FileSearchOutlined, SettingOutlined, ToolOutlined,
 } from "@ant-design/icons";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import Library from "./pages/Library";
@@ -9,6 +9,7 @@ import SearchPage from "./pages/Search";
 import QaPage from "./pages/Qa";
 import TasksPage from "./pages/Tasks";
 import SettingsPage from "./pages/Settings";
+import GraphPage from "./pages/Graph";
 
 export default function App() {
   const nav = useNavigate();
@@ -28,6 +29,7 @@ export default function App() {
             { key: "/library", icon: <DatabaseOutlined />, label: "资料库" },
             { key: "/search", icon: <FileSearchOutlined />, label: "搜索" },
             { key: "/qa", icon: <CommentOutlined />, label: "问答" },
+            { key: "/graph", icon: <DeploymentUnitOutlined />, label: "图谱" },
             { key: "/tasks", icon: <ToolOutlined />, label: "任务中心" },
             { key: "/settings", icon: <SettingOutlined />, label: "设置" },
           ]}
@@ -40,6 +42,7 @@ export default function App() {
           <Route path="/doc/:id" element={<DocDetailPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/qa" element={<QaPage />} />
+          <Route path="/graph" element={<GraphPage />} />
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
