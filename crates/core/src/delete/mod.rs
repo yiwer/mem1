@@ -70,6 +70,13 @@ pub fn delete_document(db: &Db, data: &DataDir, doc_id: i64) -> Result<bool> {
         // 5. 删文档行 → FK cascade 自动删 doc_tags（无触发器，级联无碍）
         tx.execute("DELETE FROM documents WHERE id=?1", [doc_id])?;
 
+        // 清理引用该文档的图谱边（知识图谱子项目兑现删除 §9 预留点）。
+        tx.execute(
+            "DELETE FROM edges WHERE (src_type='document' AND src_id=?1) \
+             OR (dst_type='document' AND dst_id=?1)",
+            [doc_id],
+        )?;
+
         // 6. 会话文档：无其他文档引用该会话时删会话 → cascade messages
         //    （documents.conversation_id 默认 NO ACTION，必须先删 document）
         if let Some(cid) = conv_id {

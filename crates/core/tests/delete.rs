@@ -327,3 +327,23 @@ fn delete_by_filter_purges_derived_data() {
     assert_eq!(count(&db, "SELECT count(*) FROM chunks WHERE doc_id=?1", id), 0, "chunks 应级联删除");
     assert!(fts::search(&db, "向量", &no_filters(), 10).unwrap().is_empty(), "FTS 应无残留");
 }
+
+#[test]
+fn delete_document_clears_its_edges() {
+    let (_d, data, db) = setup();
+    let a = seed_ingested(&db, "A", "x");
+    let b = seed_ingested(&db, "B", "y");
+    // 预置两条引用 a 的 ai 边（a 作为 src 与 dst 各一）
+    db.write(move |c| {
+        c.execute("INSERT INTO edges(src_type,src_id,dst_type,dst_id,relation,weight,origin,created_at)
+                   VALUES ('document',?1,'document',?2,'similar',0.8,'ai',0)", rusqlite::params![a, b])?;
+        c.execute("INSERT INTO edges(src_type,src_id,dst_type,dst_id,relation,weight,origin,created_at)
+                   VALUES ('document',?1,'document',?2,'same_topic',1.0,'ai',0)", rusqlite::params![b, a])?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM edges WHERE src_id=?1 OR dst_id=?1", a), 2);
+
+    assert!(delete::delete_document(&db, &data, a).unwrap());
+    assert_eq!(count(&db, "SELECT count(*) FROM edges WHERE src_id=?1 OR dst_id=?1", a), 0,
+        "删文档应清掉引用它的边");
+}
