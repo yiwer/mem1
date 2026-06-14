@@ -80,3 +80,29 @@ fn similar_respects_threshold_and_topk() {
     ]);
     assert!(build::similar_edges(&m, 8, 0.55).is_empty());
 }
+
+#[test]
+fn similar_topk_actually_truncates_per_node() {
+    // 两个紧致对：A=B（cos=1）、C=D（cos=1）；跨对 cos=0.6（≥0.55）。
+    let m = cents(&[
+        (1, vec![1.0, 0.0, 0.0, 0.0]), // A
+        (2, vec![1.0, 0.0, 0.0, 0.0]), // B（与 A 同向）
+        (3, vec![0.6, 0.8, 0.0, 0.0]), // C
+        (4, vec![0.6, 0.8, 0.0, 0.0]), // D（与 C 同向）
+    ]);
+    // top_k=1：每点只取最近 → 双方互选才留边 → 仅紧致对 (1,2)(3,4)，跨对被截断
+    assert_eq!(build::similar_edges(&m, 1, 0.55).len(), 2, "top_k=1 应截断跨对");
+    // top_k=3：跨对 cos=0.6≥tau 全连 → C(4,2)=6 条
+    assert_eq!(build::similar_edges(&m, 3, 0.55).len(), 6, "top_k=3 应全连");
+}
+
+#[test]
+fn similar_threshold_is_exclusive_below() {
+    // 单对 cos=0.6：tau=0.55 连，tau=0.65 不连（钉住 `sim < tau` 比较方向）
+    let m = cents(&[
+        (1, vec![1.0, 0.0, 0.0, 0.0]),
+        (2, vec![0.6, 0.8, 0.0, 0.0]), // cos(1,2)=0.6
+    ]);
+    assert_eq!(build::similar_edges(&m, 8, 0.55).len(), 1, "0.6 ≥ 0.55 应连");
+    assert!(build::similar_edges(&m, 8, 0.65).is_empty(), "0.6 < 0.65 不连");
+}
