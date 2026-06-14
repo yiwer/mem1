@@ -478,13 +478,15 @@ fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> 
 不要任何解释或代码块标记。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
-    // 512 而非 100：推理/混合模型（如 deepseek-v4-flash、qwen3 思考态）非流式会先产出
-    // 推理 token，预算太小会在正文开始前耗尽 → content 为空。512 给正文留足空间，
-    // 「≤5 个短标签」的提示词仍约束实际产出量（验收实证）。
+    // 2048：推理模型（deepseek-v4-flash 等）非流式先产出 reasoning token，且推理量
+    // 随机波动很大——实测同一 3000 字输入两次推理为 82 / 465 token，512 会被偶发的
+    // 推理峰值占满导致正文截断（finish_reason=length）→ content 空。2048 给峰值留余量；
+    // 按实际 token 计费，正常请求仅产出 ~100 token，抬高上限近乎零成本。max_tokens 对
+    // 推理模型只是安全上限，真实产出由「≤5 个短标签」提示词 + 模型自然 stop 约束（验收实证）。
     let raw = core.llm.chat_once(
         &resolved, "tagging",
         &[ChatMessage { role: "user".into(), content: prompt }],
-        Some(512),
+        Some(2048),
     )?;
     let names = parse_tag_array(&raw).ok_or_else(|| {
         if raw.trim().is_empty() {
@@ -530,11 +532,12 @@ fn stage_summary(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<
         "用中文为以下内容写一段不超过 150 字的摘要，直接输出摘要正文，不要任何前缀。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
-    // 512：与 tag 同理给推理型模型留正文空间（「≤150 字」提示词约束实际长度）
+    // 2048：同 tag——推理模型 reasoning token 随机波动大，预算须留峰值余量，否则正文
+    // 被截断返回空摘要（验收实证）；按实际 token 计费，抬高上限近乎零成本。
     let summary = core.llm.chat_once(
         &resolved, "summary",
         &[ChatMessage { role: "user".into(), content: prompt }],
-        Some(512),
+        Some(2048),
     )?;
     let summary = summary.trim().to_string();
     anyhow::ensure!(!summary.is_empty(), "模型返回空摘要");
