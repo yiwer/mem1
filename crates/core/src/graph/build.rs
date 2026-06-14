@@ -125,7 +125,11 @@ pub fn same_topic_edges(db: &Db, overgeneral: usize) -> Result<Vec<(i64, i64, f6
                 }
             }
         }
-        Ok(weight.into_iter().map(|((s, d), w)| (s, d, w)).collect())
+        let mut out: Vec<(i64, i64, f64)> =
+            weight.into_iter().map(|((s, d), w)| (s, d, w)).collect();
+        // 输出按 (src,dst) 排序：确定性输出（HashMap 迭代序随机），与 similar_edges 一致
+        out.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+        Ok(out)
     })
 }
 

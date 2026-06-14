@@ -155,3 +155,26 @@ fn same_topic_skips_overgeneral_tags() {
     // 阈值=5 → 不超 → 连边（C(5,2)=10 条）
     assert_eq!(build::same_topic_edges(&db, 5).unwrap().len(), 10);
 }
+
+#[test]
+fn same_topic_dedups_user_and_ai_confirmed_same_tag() {
+    // doc_tags PK 含 origin：同一 (doc,tag) 可有 user+ai 两条 confirmed 行。
+    // dedup 必须只计一次，否则 weight 翻倍且产生自环。
+    let (_d, db) = setup();
+    let a = seed_doc(&db, "A");
+    let b = seed_doc(&db, "B");
+    confirm_tag(&db, a, 1, "rust"); // a：user 轨 confirmed
+    confirm_tag(&db, b, 1, "rust"); // b：user 轨 confirmed
+    db.write(move |c| {
+        // a 再加一条 ai 轨 confirmed（同标签）
+        c.execute(
+            "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at)
+             VALUES (?1,1,'ai','confirmed',0)",
+            rusqlite::params![a],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    // a、b 仍只共享 1 个不同标签 → 恰一条边 weight=1.0（非 2.0，无自环）
+    assert_eq!(build::same_topic_edges(&db, 40).unwrap(), vec![(a, b, 1.0)]);
+}
