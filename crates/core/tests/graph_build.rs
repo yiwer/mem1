@@ -106,3 +106,52 @@ fn similar_threshold_is_exclusive_below() {
     assert_eq!(build::similar_edges(&m, 8, 0.55).len(), 1, "0.6 ≥ 0.55 应连");
     assert!(build::similar_edges(&m, 8, 0.65).is_empty(), "0.6 < 0.65 不连");
 }
+
+/// 给文档加一个已确认标签（按 tag id 取或建 tag）。
+fn confirm_tag(db: &Db, doc_id: i64, tag_id: i64, name: &str) {
+    let name = name.to_string();
+    db.write(move |c| {
+        c.execute("INSERT OR IGNORE INTO tags(id,name,created_at) VALUES (?1,?2,0)", rusqlite::params![tag_id, name])?;
+        c.execute(
+            "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at)
+             VALUES (?1,?2,'user','confirmed',0)",
+            rusqlite::params![doc_id, tag_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn same_topic_connects_shared_confirmed_tags_with_count_weight() {
+    let (_d, db) = setup();
+    let a = seed_doc(&db, "A");
+    let b = seed_doc(&db, "B");
+    let c = seed_doc(&db, "C");
+    confirm_tag(&db, a, 1, "rust");
+    confirm_tag(&db, b, 1, "rust");
+    confirm_tag(&db, a, 2, "db");
+    confirm_tag(&db, b, 2, "db");   // A,B 共享 2 个标签
+    confirm_tag(&db, c, 1, "rust"); // C 只与 A、B 各共享 1 个
+
+    let edges = build::same_topic_edges(&db, 40).unwrap();
+    let mut map: std::collections::HashMap<(i64, i64), f64> =
+        edges.iter().map(|&(s, d, w)| ((s, d), w)).collect();
+    assert_eq!(map.remove(&(a, b)), Some(2.0), "A-B 共享 2 标签");
+    assert_eq!(map.remove(&(a, c)), Some(1.0));
+    assert_eq!(map.remove(&(b, c)), Some(1.0));
+    assert!(map.is_empty(), "不应有多余边: {map:?}");
+}
+
+#[test]
+fn same_topic_skips_overgeneral_tags() {
+    let (_d, db) = setup();
+    let docs: Vec<i64> = (0..5).map(|i| seed_doc(&db, &format!("d{i}"))).collect();
+    for &d in &docs {
+        confirm_tag(&db, d, 1, "common"); // 贴在 5 篇
+    }
+    // 护栏阈值=4 → "common" 贴 5 篇 > 4 → 跳过，零边
+    assert!(build::same_topic_edges(&db, 4).unwrap().is_empty());
+    // 阈值=5 → 不超 → 连边（C(5,2)=10 条）
+    assert_eq!(build::same_topic_edges(&db, 5).unwrap().len(), 10);
+}

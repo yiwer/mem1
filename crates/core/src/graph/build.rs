@@ -98,6 +98,37 @@ pub fn similar_edges(
     edges
 }
 
+/// 共享已确认标签的文档对连边，weight = 共享标签数。
+/// 护栏：贴在 > overgeneral 篇文档上的标签视为过泛，不连边（靠节点着色表达）。
+/// 同一文档即使用户轨+AI轨都确认了同名标签，也只计一次（dedup doc_id）。
+/// 返回 canonical (src<dst) 对。
+pub fn same_topic_edges(db: &Db, overgeneral: usize) -> Result<Vec<(i64, i64, f64)>> {
+    db.read(move |c| {
+        let mut stmt =
+            c.prepare("SELECT tag_id, doc_id FROM doc_tags WHERE status='confirmed'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut by_tag: HashMap<i64, Vec<i64>> = HashMap::new();
+        for row in rows {
+            let (t, d) = row?;
+            by_tag.entry(t).or_default().push(d);
+        }
+        let mut weight: HashMap<(i64, i64), f64> = HashMap::new();
+        for (_tag, mut docs) in by_tag {
+            docs.sort();
+            docs.dedup();
+            if docs.len() > overgeneral {
+                continue;
+            }
+            for i in 0..docs.len() {
+                for j in (i + 1)..docs.len() {
+                    *weight.entry((docs[i], docs[j])).or_insert(0.0) += 1.0;
+                }
+            }
+        }
+        Ok(weight.into_iter().map(|((s, d), w)| (s, d, w)).collect())
+    })
+}
+
 // 占位（Task 5 实装编排）。先让后续任务的测试文件编译。
 pub fn build_graph(db: &Db) -> Result<BuildStats> {
     let _ = (db, SIMILAR_TOP_K, SIMILAR_TAU, OVERGENERAL_TAG_DOCS);
