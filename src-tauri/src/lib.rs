@@ -255,6 +255,9 @@ pub fn run() {
             commands_dream::set_dream_schedule,
             commands_dream::dream_cancel,
             commands_dream::dream_rollback,
+            commands_dream::dedup_run,
+            commands_dream::dedup_list,
+            commands_dream::dedup_dismiss,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");

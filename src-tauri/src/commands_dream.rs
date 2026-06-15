@@ -1,4 +1,5 @@
 use crate::AppState;
+use mem1_core::dream::dedup::{self, DedupPair};
 use mem1_core::dream::rollback::{self, RollbackOutcome};
 use mem1_core::dream::summary::{self, Period, SummaryEstimate};
 use mem1_core::dream::{self, estimate::DreamEstimate, report::{DocSuggestion, DreamRunRow, SummaryRow}};
@@ -109,6 +110,36 @@ pub async fn dream_cancel(state: State<'_, AppState>) -> CmdResult<()> {
 pub async fn dream_rollback(state: State<'_, AppState>, run_id: i64) -> CmdResult<RollbackOutcome> {
     let core = state.core.clone();
     tauri::async_runtime::spawn_blocking(move || rollback::rollback_run(&core, run_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 入队 dedup run（查找重复；已有活跃 → None）。
+#[tauri::command]
+pub async fn dedup_run(state: State<'_, AppState>) -> CmdResult<Option<i64>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || dedup::enqueue_dedup(&core.db))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 待处理的疑似重复对（最近 limit 条）。
+#[tauri::command]
+pub async fn dedup_list(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<DedupPair>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || dedup::list_dedup_suggestions(&core.db, limit))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 「忽略」一对（suggested → dismissed）。
+#[tauri::command]
+pub async fn dedup_dismiss(state: State<'_, AppState>, id: i64) -> CmdResult<bool> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || dedup::dismiss_dedup(&core.db, id))
         .await
         .map_err(err)?
         .map_err(err)
