@@ -125,3 +125,44 @@ fn enqueue_dedup_guards_reentry() {
     assert!(mem1_core::dream::dedup::enqueue_dedup(&db).unwrap().is_some());
     assert!(mem1_core::dream::dedup::enqueue_dedup(&db).unwrap().is_none());
 }
+
+#[test]
+fn list_and_dismiss_dedup_suggestions() {
+    let (_d, db) = open();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "甲");
+    let b = seed_doc(&db, "乙");
+    embed_doc(&db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]);
+    mem1_core::dream::dedup::run_dedup(&db).unwrap();
+
+    let list = mem1_core::dream::dedup::list_dedup_suggestions(&db, 50).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].doc_a, a);
+    assert_eq!(list[0].title_a, "甲");
+    assert_eq!(list[0].doc_b, b);
+    assert_eq!(list[0].title_b, "乙");
+    assert!(list[0].similarity >= 0.92);
+
+    let id = list[0].id;
+    assert!(mem1_core::dream::dedup::dismiss_dedup(&db, id).unwrap(), "首次 dismiss 命中");
+    assert!(!mem1_core::dream::dedup::dismiss_dedup(&db, id).unwrap(), "再 dismiss 幂等返回 false");
+    assert!(mem1_core::dream::dedup::list_dedup_suggestions(&db, 50).unwrap().is_empty(), "dismissed 不再列出");
+}
+
+#[test]
+fn deleting_a_doc_cascades_dedup_rows() {
+    let (_d, db) = open();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "甲");
+    let b = seed_doc(&db, "乙");
+    embed_doc(&db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]);
+    mem1_core::dream::dedup::run_dedup(&db).unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dedup_suggestions"), 1);
+    // 删 documents 行（foreign_keys=ON）→ ON DELETE CASCADE 直接清掉该 dedup 行。
+    db.write(move |c| { c.execute("DELETE FROM documents WHERE id=?1", [a])?; Ok(()) }).unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM dedup_suggestions"), 0, "删文档级联清 dedup 行");
+}

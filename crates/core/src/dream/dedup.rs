@@ -4,6 +4,7 @@ use crate::db::Db;
 use crate::jobs::runner::{Handler, JobCtx};
 use crate::jobs::Job;
 use anyhow::Result;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -73,6 +74,55 @@ pub fn dedup_handler() -> Handler {
     Arc::new(|ctx: &JobCtx, _job: &Job| {
         run_dedup(&ctx.db)?;
         Ok(())
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct DedupPair {
+    pub id: i64,
+    pub doc_a: i64,
+    pub title_a: String,
+    pub doc_b: i64,
+    pub title_b: String,
+    pub similarity: f64,
+}
+
+/// 待处理（suggested）的疑似重复对，关联两篇标题，按相似度降序。
+pub fn list_dedup_suggestions(db: &Db, limit: u32) -> Result<Vec<DedupPair>> {
+    let limit = limit.min(500);
+    db.read(move |c| {
+        let mut s = c.prepare(
+            "SELECT s.id, s.doc_a, da.title, s.doc_b, dbb.title, s.similarity
+             FROM dedup_suggestions s
+             JOIN documents da ON da.id = s.doc_a
+             JOIN documents dbb ON dbb.id = s.doc_b
+             WHERE s.status='suggested'
+             ORDER BY s.similarity DESC, s.id LIMIT ?1",
+        )?;
+        let rows = s
+            .query_map([limit], |r| {
+                Ok(DedupPair {
+                    id: r.get(0)?,
+                    doc_a: r.get(1)?,
+                    title_a: r.get(2)?,
+                    doc_b: r.get(3)?,
+                    title_b: r.get(4)?,
+                    similarity: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 「忽略」一对：suggested → dismissed。返回是否命中（幂等：非 suggested → false）。
+pub fn dismiss_dedup(db: &Db, id: i64) -> Result<bool> {
+    db.write(move |c| {
+        let n = c.execute(
+            "UPDATE dedup_suggestions SET status='dismissed' WHERE id=?1 AND status='suggested'",
+            [id],
+        )?;
+        Ok(n > 0)
     })
 }
 
