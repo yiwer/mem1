@@ -239,6 +239,19 @@ async fn run_summary_records_failed_when_summary_unconfigured() {
     assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE status='failed'"), 1);
 }
 
+#[test]
+fn enqueue_summary_guards_reentry() {
+    let (_d, db) = open();
+    assert!(
+        mem1_core::dream::summary::enqueue_summary(&db, Period::Week, "x").unwrap().is_some(),
+        "首次入队"
+    );
+    assert!(
+        mem1_core::dream::summary::enqueue_summary(&db, Period::Month, "y").unwrap().is_none(),
+        "活跃任务在时不重复入队"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn run_summary_drops_over_budget() {
     let (_d, core, _s) = summary_env("回顾", 5).await;
