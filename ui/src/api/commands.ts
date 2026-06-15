@@ -3,8 +3,8 @@ import type {
   ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, DocSuggestion,
   DreamEstimate, DreamRunRow, GraphData,
   IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, Period, PrivacyRow, QaEvent,
-  ReembedEstimate, SearchFilters, SearchMode, SearchOutput, SettingsOverview, SummaryEstimate,
-  SummaryRow, TagCount, TaskModels, UploadOutcome, UsageSummary,
+  ReembedEstimate, RollbackOutcome, SearchFilters, SearchMode, SearchOutput, SettingsOverview,
+  SummaryEstimate, SummaryRow, TagCount, TaskModels, UploadOutcome, UsageSummary,
 } from "./types";
 
 export const api = {
@@ -69,6 +69,12 @@ export const api = {
   summaryEstimate: (period: Period) => invoke<SummaryEstimate>("summary_estimate", { period }),
   summaryRun: (period: Period, label: string) => invoke<number | null>("summary_run", { period, label }),
   summaryList: (limit: number) => invoke<SummaryRow[]>("summary_list", { limit }),
+
+  // ── Auto-dream SP-3 commands ─────────────────────────────────────────────
+  setDreamSchedule: (autoTag: boolean, autoSummary: Period | null) =>
+    invoke<void>("set_dream_schedule", { autoTag, autoSummary }),
+  dreamCancel: () => invoke<void>("dream_cancel"),
+  dreamRollback: (runId: number) => invoke<RollbackOutcome>("dream_rollback", { runId }),
 };
 
 // Re-export types used in pages to avoid direct imports from "./types" in some files

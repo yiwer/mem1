@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { App as AntApp, Button, Card, Empty, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
@@ -25,6 +25,7 @@ function periodLabel(period: Period): string {
 export default function Dream() {
   const { message, modal } = AntApp.useApp();
   const nav = useNavigate();
+  const qc = useQueryClient();
   const [selRun, setSelRun] = useState<number | null>(null);
   const [estimating, setEstimating] = useState(false);
   const [generating, setGenerating] = useState<Period | null>(null);
@@ -132,6 +133,45 @@ export default function Dream() {
         </Button>
       ),
     },
+    {
+      title: "操作",
+      render: (_: unknown, r: DreamRunRow) => {
+        if (r.status === "ok" || r.status === "partial") {
+          return (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => {
+                modal.confirm({
+                  title: "撤销此次整理",
+                  content: "将移除此次 run 的 AI 产出（不影响你已确认/拒绝的标签）",
+                  okText: "撤销",
+                  cancelText: "取消",
+                  onOk: async () => {
+                    try {
+                      const o = await api.dreamRollback(r.id);
+                      void message.success(
+                        `已撤销（移除 ${o.removed_tags} 个建议${o.removed_doc ? " + 回顾文档" : ""}）`,
+                      );
+                    } catch (e) {
+                      void message.error(`撤销失败：${String(e)}`);
+                    } finally {
+                      void qc.invalidateQueries({ queryKey: ["dream"] });
+                    }
+                  },
+                });
+              }}
+            >
+              撤销
+            </Button>
+          );
+        }
+        if (r.status === "rolled_back") {
+          return <Typography.Text type="secondary">已撤销</Typography.Text>;
+        }
+        return null;
+      },
+    },
   ];
 
   const summaryCols: ColumnsType<SummaryRow> = [
@@ -156,6 +196,20 @@ export default function Dream() {
         </Typography.Title>
         <Button type="primary" loading={estimating} onClick={onStart}>
           立即整理
+        </Button>
+        <Button
+          onClick={async () => {
+            try {
+              await api.dreamCancel();
+              void message.info("已请求取消（运行中的打标将在下一篇边界停止）");
+              void qc.invalidateQueries({ queryKey: ["dream"] });
+              void qc.invalidateQueries({ queryKey: ["jobs"] });
+            } catch (e) {
+              void message.error(String(e));
+            }
+          }}
+        >
+          取消运行中
         </Button>
         <Typography.Text type="secondary">为缺口文档补荐标签，确认后生效（不改用户标签）</Typography.Text>
       </Space>

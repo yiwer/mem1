@@ -22,7 +22,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { McpOverview, ModelBinding, PrivacyRow, ProviderView, TaskModels, UsageView } from "../api/types";
+import type { McpOverview, ModelBinding, Period, PrivacyRow, ProviderView, TaskModels, UsageView } from "../api/types";
 import { moderationHint } from "../api/moderation";
 
 const IN_TAURI = isTauri();
@@ -727,6 +727,71 @@ function RuntimeCard() {
   );
 }
 
+// ── Auto-dream 调度卡（SP-3）─────────────────────────────────────────────────
+
+function AutoDreamCard() {
+  const { message } = AntApp.useApp();
+  const qc = useQueryClient();
+  const ov = useQuery({
+    queryKey: ["settings"],
+    queryFn: api.getSettingsOverview,
+    enabled: IN_TAURI,
+  });
+
+  if (!ov.data) return null;
+  const overview = ov.data;
+
+  const handleTagChange = async (checked: boolean) => {
+    try {
+      await api.setDreamSchedule(checked, overview.dream_auto_summary ?? null);
+      void qc.invalidateQueries({ queryKey: ["settings"] });
+      void message.success("调度设置已保存");
+    } catch (e) {
+      void message.error(String(e));
+    }
+  };
+
+  const handleSummaryChange = async (v: "off" | Period) => {
+    try {
+      await api.setDreamSchedule(overview.dream_auto_tag, v === "off" ? null : v);
+      void qc.invalidateQueries({ queryKey: ["settings"] });
+      void message.success("调度设置已保存");
+    } catch (e) {
+      void message.error(String(e));
+    }
+  };
+
+  return (
+    <Card title="Auto-dream 调度（SP-3）">
+      <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <Space>
+          <Switch
+            checked={overview.dream_auto_tag}
+            disabled={!IN_TAURI}
+            onChange={(checked) => { void handleTagChange(checked); }}
+          />
+          <Typography.Text>自动打标（每日）</Typography.Text>
+        </Space>
+        <Space>
+          <Typography.Text>自动回顾：</Typography.Text>
+          <Select<"off" | Period>
+            value={overview.dream_auto_summary ?? "off"}
+            disabled={!IN_TAURI}
+            style={{ width: 120 }}
+            onChange={(v) => { void handleSummaryChange(v); }}
+            options={[
+              { value: "off", label: "关" },
+              { value: "week", label: "每周" },
+              { value: "month", label: "每月" },
+            ]}
+          />
+        </Space>
+        <Typography.Text type="secondary">关闭后无任何后台 LLM 调用</Typography.Text>
+      </Space>
+    </Card>
+  );
+}
+
 // ── 页面骨架 ──────────────────────────────────────────────────────────────────
 
 export default function SettingsPage() {
@@ -737,6 +802,7 @@ export default function SettingsPage() {
       <TaskModelsCard />
       <VectorIndexCard />
       <PrivacyCard />
+      <AutoDreamCard />
       <McpCard />
       <UsageCard />
       <DataDirCard />

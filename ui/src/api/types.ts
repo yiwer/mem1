@@ -110,6 +110,7 @@ export interface TaskModels {
 }
 export interface SettingsOverview {
   offline: boolean; embedding_dim: number; task_models: TaskModels; providers: ProviderView[];
+  dream_auto_tag: boolean; dream_auto_summary: Period | null;
 }
 export interface ConnectivityReport {
   chat_ok: boolean; chat_error: string | null;
@@ -178,3 +179,5 @@ export interface SummaryEstimate { period: Period; docs: number; est_tokens: num
 export interface SummaryRow {
   run_id: number; doc_id: number; title: string; created_at: number; status: string; cost: number | null;
 }
+
+export interface RollbackOutcome { removed_tags: number; removed_doc: boolean }
