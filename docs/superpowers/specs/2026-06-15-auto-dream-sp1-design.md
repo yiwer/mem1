@@ -28,7 +28,7 @@
 
 - **`tags::ai_suggest_tags(db, doc_id, names) -> Result<usize>`**（tags.rs:96）：INSERT-only，`normalize_names` 去逗号；同名 **user 行存在则跳过**（line 109）；`INSERT OR IGNORE` 于 PK `(doc_id,tag_id,'ai')`——**已存在的 ai 行（suggested/confirmed/rejected）一律静默跳过**（line 112-118，rejected 不复活是有意行为）。→ **Q2 去重保证由它天然满足**，dream 直接复用。
 - **`pipeline::stage_tag`**（pipeline.rs:467）：resolve `LlmTask::Tagging` → 提示词（`head_chars(text, LLM_INPUT_CHARS)`）→ `core.llm.chat_once(.., "tagging", .., Some(2048))` → `parse_tag_array`（pipeline.rs:507，容忍 ```json 围栏）→ `ai_suggest_tags`。→ 提取为共用 `suggest_tags_for_doc`，ingest 与 dream 共用。
-- **`llm_usage`**（v1）：`chat_once` 内部 `record_usage` 记 `task='tagging'`、`cost_estimate`（= tokens × `price_table`，M5 口径；模型无定价时 `cost_estimate` 可能 NULL）。
+- **`llm_usage`**（v1）：`chat_once` 内部 `record_usage` 记 `task='tagging'` 的 `prompt_tokens`/`completion_tokens`；**`cost_estimate` 列恒为 NULL**（record_usage 不落成本；成本在聚合时由 tokens × `price_table` 算出——见 usage_stats 命令）。→ **dream 自行按 `SUM(tokens) × price_table[tagging模型]` 计算成本**（估算与 run 中护栏同口径）。`Price` = ¥/百万 token（`prompt_per_1m`/`completion_per_1m`）。
 - **JobRunner**：`register(kind, handler)`、`Handler=Arc<Fn(&JobCtx,&Job)->Result<()>>`、`jobs:changed` 事件桥、`enqueue`/防重入队（同 `enqueue_reembed`）均就绪。
 - **dream_runs**（v2，图谱子项目建）：`id, started_at, finished_at, status, stats TEXT, report_doc_id, cost_estimate`。复用，不新增迁移。
 - **settings**（settings.json + Mutex，§5.x）：`price_table` 已在；新增标量字段须 `#[serde(default=...)]`（兼容旧文件）。
@@ -52,8 +52,8 @@ pub fn eligible_doc_ids(db: &Db) -> Result<Vec<i64>>;   // SELECT id FROM docume
                                                         // AND NOT EXISTS (doc_tags WHERE doc_id=d.id AND status IN ('confirmed','suggested'))
 pub fn estimate(db: &Db, settings: &Settings) -> Result<DreamEstimate>;
 ```
-- `est_tokens` = Σ 缺口文档 `min(chars, LLM_INPUT_CHARS) + 固定提示开销`（中文 ~1 char/token，同 reembed 口径）。
-- `est_cost` = `est_tokens × tagging 模型单价`（price_table 查不到 → `None`，弹窗显示「费用未知（模型无定价）」，上限无法约束——可接受）。
+- `est_tokens` = Σ 缺口文档 `min(chars, LLM_INPUT_CHARS) + 固定提示开销`（中文 ~1 char/token，同 reembed 口径；仅估输入侧，输出 ~100 token 忽略）。
+- tagging 模型名 = `task_models.tagging.model`（未绑定则取该 provider 默认 model）。`est_cost = est_tokens / 1_000_000 × price_table[model].prompt_per_1m`；**price_table 查不到该 model → `None`**（弹窗显示「费用未知（模型无定价）」，护栏无法约束——可接受）。
 
 ### 5.2 标签建议提取（共用）
 从 `pipeline::stage_tag` 提取 `pub fn suggest_tags_for_doc(core: &AppCore, doc_id: i64, text: &str) -> Result<usize>`（resolve Tagging → chat_once → parse_tag_array → ai_suggest_tags，返回新增数）。`stage_tag` 改为调用它（行为不变，回归 ingest_llm_stages 测试）。`parse_tag_array` 一并提升为该模块可见。
@@ -69,7 +69,7 @@ pub fn enqueue_dream(db: &Db) -> Result<Option<i64>>;      // 防重入队：kin
 1. `run_start = now_ms()`；插 dream_runs（status='running'）→ `run_id`。
 2. 读 `dream_cost_cap`（block-scope 取出即放锁，settings Mutex 不跨网络调用）。
 3. `eligible_doc_ids`；逐文档：取 text → `suggest_tags_for_doc`（累加 suggested、processed、docs_with_suggestions when added>0）。
-4. **每文档边界查累计实际 cost**：`SELECT COALESCE(SUM(cost_estimate),0) FROM llm_usage WHERE ts >= run_start AND task='tagging'`；`> cap` → 置 `aborted_at_cap=true`、跳出循环（partial）。（口径：按 ts 窗口求和；若有并发 ingest 的打标会被一并计入，使护栏略早触发——安全方向，可接受。模型无定价时 cost_estimate 为 NULL→SUM 计 0，护栏不约束、与「费用未知」一致。）
+4. **每文档边界算累计实际 cost**：`SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0) FROM llm_usage WHERE ts >= run_start AND task='tagging'` → `cost = pt/1e6×prompt_per_1m + ct/1e6×completion_per_1m`（用本 run 的 tagging model 价；price_table 无该 model → 成本视为 0，护栏不约束，与「费用未知」一致）；`cost > cap` → 置 `aborted_at_cap=true`、跳出循环（partial）。（口径：按 ts 窗口求和；并发 ingest 的打标会一并计入使护栏略早触发——安全方向，可接受。不用 `llm_usage.cost_estimate`——record_usage 不落它。）
 5. finalize：UPDATE dream_runs（finished_at、status `partial` if aborted else `ok`、stats JSON、cost_estimate=累计实际）。
 6. 整个 run 不在事务内（逐文档 ai_suggest_tags 各自事务，与 ingest 一致；崩溃留部分建议无害、下次 run 续补）。
 - 注册 `jobs.register("dream", dream::dream_handler(core.clone()))`。
