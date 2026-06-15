@@ -58,6 +58,7 @@ pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
         Ok(c.last_insert_rowid())
     })?;
 
+    core.dream_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
     let resolved = {
         let s = core.settings.lock().unwrap();
         router::resolve(&s, core.secrets.as_ref(), LlmTask::Tagging)
@@ -91,6 +92,10 @@ pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
         }
         if run_cost(&core.db, run_start, "tagging", &price)? > cap {
             stats.aborted_at_cap = true;
+            break;
+        }
+        if core.dream_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            stats.aborted_at_cap = true; // 复用 partial 语义：取消即 partial
             break;
         }
     }

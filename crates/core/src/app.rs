@@ -26,6 +26,8 @@ pub struct AppCore {
     pub llm: Arc<crate::llm::client::LlmClient>,
     /// 查询向量 LRU（§7.4 容量 256）——search_docs / answer_stream / search_knowledge 三方共享（M5-3 上提）
     pub query_cache: Arc<crate::llm::query_cache::QueryCache>,
+    /// dream run 协作式取消位：dream_cancel 命令置位；run_dream 每篇 doc 后检查。
+    pub dream_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub struct InitOptions {
@@ -75,6 +77,7 @@ impl AppCore {
             vec_index,
             llm,
             query_cache,
+            dream_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         Ok((core, log_guard))
     }

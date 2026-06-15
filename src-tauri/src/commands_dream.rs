@@ -82,6 +82,27 @@ pub async fn summary_list(state: State<'_, AppState>, limit: u32) -> CmdResult<V
         .map_err(err)
 }
 
+/// 取消运行中/排队中的 dream run：置取消位（运行中的打标 run 在下一篇边界停），
+/// 并把排队中的 dream/summary job 标 'cancelled'（不再被认领）。
+#[tauri::command]
+pub async fn dream_cancel(state: State<'_, AppState>) -> CmdResult<()> {
+    let core = state.core.clone();
+    core.dream_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        core.db.write(|c| {
+            c.execute(
+                "UPDATE jobs SET status='cancelled', updated_at=?1
+                 WHERE kind IN ('dream','dream_summary') AND status='queued'",
+                [mem1_core::jobs::now_ms()],
+            )?;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
 /// 配置 dream 调度（auto_tag 每日打标开关；auto_summary 周期回顾 None/Week/Month）。
 #[tauri::command]
 pub async fn set_dream_schedule(

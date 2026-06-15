@@ -140,6 +140,7 @@ pub fn run_summary(core: &AppCore, period: Period, label: &str) -> Result<Summar
         Ok(c.last_insert_rowid())
     })?;
 
+    core.dream_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
     // resolve summary 一次（失败 → 记 failed run，返回 Ok 避免 job 重试刷屏）
     let resolved = {
         let s = core.settings.lock().unwrap();
@@ -178,6 +179,12 @@ pub fn run_summary(core: &AppCore, period: Period, label: &str) -> Result<Summar
             crate::dream::finalize(&core.db, run_id, "partial", stats_json(&stats), 0.0)?;
             return Ok(stats);
         }
+    }
+
+    if core.dream_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        stats.aborted_at_cap = true;
+        crate::dream::finalize(&core.db, run_id, "partial", stats_json(&stats), 0.0)?;
+        return Ok(stats);
     }
 
     // 单次 roll-up 调用。
