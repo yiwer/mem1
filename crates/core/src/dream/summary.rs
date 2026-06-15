@@ -20,7 +20,7 @@ pub enum Period {
     Month,
 }
 impl Period {
-    fn days(self) -> i64 {
+    pub(crate) fn days(self) -> i64 {
         match self {
             Period::Week => 7,
             Period::Month => 30,
