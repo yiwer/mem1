@@ -258,3 +258,107 @@ pub fn enqueue_entity(db: &Db) -> Result<Option<i64>> {
     }
     Ok(Some(crate::jobs::enqueue(db, "entity", &serde_json::json!({}))?))
 }
+
+// ─── 评审：list / resolve ─────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct EntitySug {
+    pub entity_id: i64,
+    pub name: String,
+    pub entity_type: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct DocEntitySuggestion {
+    pub doc_id: i64,
+    pub title: String,
+    pub entities: Vec<EntitySug>,
+}
+#[derive(Debug, Serialize)]
+pub struct RelationSuggestion {
+    pub id: i64,
+    pub src_name: String,
+    pub dst_name: String,
+    pub relation: String,
+}
+
+/// 待确认实体，按文档分组（doc_entities status='suggested'）。
+pub fn list_entity_suggestions(db: &Db, limit: u32) -> Result<Vec<DocEntitySuggestion>> {
+    let limit = limit.min(500) as i64;
+    db.read(move |c| {
+        let mut s = c.prepare(
+            "SELECT d.id, d.title, e.id, e.name, e.entity_type
+             FROM doc_entities de
+             JOIN documents d ON d.id = de.doc_id
+             JOIN entities e ON e.id = de.entity_id
+             WHERE de.origin='ai' AND de.status='suggested'
+             ORDER BY d.id, e.name LIMIT ?1",
+        )?;
+        let rows = s
+            .query_map([limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out: Vec<DocEntitySuggestion> = Vec::new();
+        for (doc_id, title, eid, name, etype) in rows {
+            if out.last().map(|g| g.doc_id) != Some(doc_id) {
+                out.push(DocEntitySuggestion { doc_id, title, entities: Vec::new() });
+            }
+            out.last_mut().unwrap().entities.push(EntitySug { entity_id: eid, name, entity_type: etype });
+        }
+        Ok(out)
+    })
+}
+
+/// 待确认关系（status='suggested'），关联两端实体名。
+pub fn list_relation_suggestions(db: &Db, limit: u32) -> Result<Vec<RelationSuggestion>> {
+    let limit = limit.min(500) as i64;
+    db.read(move |c| {
+        let mut s = c.prepare(
+            "SELECT r.id, se.name, de.name, r.relation
+             FROM entity_relations r
+             JOIN entities se ON se.id = r.src_entity_id
+             JOIN entities de ON de.id = r.dst_entity_id
+             WHERE r.origin='ai' AND r.status='suggested'
+             ORDER BY r.id LIMIT ?1",
+        )?;
+        let rows = s
+            .query_map([limit], |r| {
+                Ok(RelationSuggestion {
+                    id: r.get(0)?,
+                    src_name: r.get(1)?,
+                    dst_name: r.get(2)?,
+                    relation: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 裁决实体提及建议（仅 ai/suggested → confirmed/rejected）。返回是否命中。
+pub fn resolve_entity_suggestion(db: &Db, doc_id: i64, entity_id: i64, accept: bool) -> Result<bool> {
+    db.write(move |c| {
+        let n = c.execute(
+            "UPDATE doc_entities SET status=?3 WHERE doc_id=?1 AND entity_id=?2 AND origin='ai' AND status='suggested'",
+            rusqlite::params![doc_id, entity_id, if accept { "confirmed" } else { "rejected" }],
+        )?;
+        Ok(n > 0)
+    })
+}
+
+/// 裁决关系建议（仅 ai/suggested → confirmed/rejected）。返回是否命中。
+pub fn resolve_relation_suggestion(db: &Db, rel_id: i64, accept: bool) -> Result<bool> {
+    db.write(move |c| {
+        let n = c.execute(
+            "UPDATE entity_relations SET status=?2 WHERE id=?1 AND origin='ai' AND status='suggested'",
+            rusqlite::params![rel_id, if accept { "confirmed" } else { "rejected" }],
+        )?;
+        Ok(n > 0)
+    })
+}

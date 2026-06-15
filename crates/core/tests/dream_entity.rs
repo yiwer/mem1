@@ -192,3 +192,43 @@ fn enqueue_entity_guards_reentry() {
     assert!(mem1_core::dream::entity::enqueue_entity(&db).unwrap().is_some());
     assert!(mem1_core::dream::entity::enqueue_entity(&db).unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_and_resolve_entity_and_relation() {
+    let (_d, core, _s) = entity_env(SAMPLE).await;
+    let d = seed_doc_text(&core.db, "甲", Some("正文"));
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::entity::run_entity(&core2)).await.unwrap().unwrap();
+
+    let ents = mem1_core::dream::entity::list_entity_suggestions(&core.db, 50).unwrap();
+    assert_eq!(ents.len(), 1, "一篇文档");
+    assert_eq!(ents[0].doc_id, d);
+    assert_eq!(ents[0].entities.len(), 2, "Rust + mem1");
+    let rels = mem1_core::dream::entity::list_relation_suggestions(&core.db, 50).unwrap();
+    assert_eq!(rels.len(), 1);
+    assert_eq!((rels[0].src_name.as_str(), rels[0].relation.as_str(), rels[0].dst_name.as_str()), ("Rust", "用于", "mem1"));
+
+    // resolve 实体：确认一个
+    let e0 = ents[0].entities[0].entity_id;
+    assert!(mem1_core::dream::entity::resolve_entity_suggestion(&core.db, d, e0, true).unwrap());
+    assert!(!mem1_core::dream::entity::resolve_entity_suggestion(&core.db, d, e0, true).unwrap(), "再确认幂等 false（已非 suggested）");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM doc_entities WHERE doc_id={d} AND entity_id={e0} AND status='confirmed'")), 1);
+    // resolve 关系：忽略
+    assert!(mem1_core::dream::entity::resolve_relation_suggestion(&core.db, rels[0].id, false).unwrap());
+    assert_eq!(count(&core.db, "SELECT count(*) FROM entity_relations WHERE status='rejected'"), 1);
+    // list 只剩未决：实体剩 1（mem1），关系剩 0
+    assert_eq!(mem1_core::dream::entity::list_entity_suggestions(&core.db, 50).unwrap()[0].entities.len(), 1);
+    assert!(mem1_core::dream::entity::list_relation_suggestions(&core.db, 50).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_doc_cascades_entity_rows() {
+    let (_d, core, _s) = entity_env(SAMPLE).await;
+    let d = seed_doc_text(&core.db, "甲", Some("正文"));
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::entity::run_entity(&core2)).await.unwrap().unwrap();
+    assert!(count(&core.db, "SELECT count(*) FROM doc_entities") > 0);
+    core.db.write(move |c| { c.execute("DELETE FROM documents WHERE id=?1", [d])?; Ok(()) }).unwrap();
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_entities"), 0, "删文档级联清 doc_entities");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM entity_relations"), 0, "出处文档删 → 关系级联清");
+}
