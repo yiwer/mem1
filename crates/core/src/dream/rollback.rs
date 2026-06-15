@@ -10,6 +10,7 @@ use serde::Serialize;
 pub struct RollbackOutcome {
     pub removed_tags: usize,
     pub removed_doc: bool,
+    pub removed_dedup: usize,
 }
 
 struct RunRow {
@@ -70,6 +71,15 @@ pub fn rollback_run(core: &AppCore, run_id: i64) -> Result<RollbackOutcome> {
                     "DELETE FROM doc_tags WHERE origin='ai' AND status='suggested'
                      AND created_at BETWEEN ?1 AND ?2",
                     [start, end],
+                )?)
+            })?;
+        }
+        "dedup" => {
+            // 删此 run 仍为 'suggested' 的重复建议；dismissed（用户已处理）保留。
+            out.removed_dedup = core.db.write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM dedup_suggestions WHERE run_id=?1 AND status='suggested'",
+                    [run_id],
                 )?)
             })?;
         }

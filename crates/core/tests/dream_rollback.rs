@@ -165,3 +165,25 @@ fn queued_dream_jobs_marked_cancelled() {
     assert_eq!(count(&db, "SELECT count(*) FROM jobs WHERE status='cancelled'"), 2, "排队的 dream/summary 均标 cancelled");
     assert_eq!(count(&db, "SELECT count(*) FROM jobs WHERE status='queued'"), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_dedup_removes_suggested_keeps_dismissed() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let a = seed_at(&core.db, "甲", Some("正文"), 1000);
+    let b = seed_at(&core.db, "乙", Some("正文"), 1000);
+    let c2 = seed_at(&core.db, "丙", Some("正文"), 1000);
+    let run = seed_run_full(&core.db, "dedup", 100, 200, None);
+    core.db.write(move |c| {
+        c.execute("INSERT INTO dedup_suggestions(doc_a,doc_b,similarity,status,run_id,created_at) VALUES (?1,?2,0.95,'suggested',?3,0)", rusqlite::params![a, b, run])?;
+        c.execute("INSERT INTO dedup_suggestions(doc_a,doc_b,similarity,status,run_id,created_at) VALUES (?1,?2,0.95,'dismissed',?3,0)", rusqlite::params![a, c2, run])?;
+        Ok(())
+    }).unwrap();
+
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run))
+        .await.unwrap().unwrap();
+    assert_eq!(out.removed_dedup, 1, "删 suggested 一条");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM dedup_suggestions WHERE status='suggested'"), 0);
+    assert_eq!(count(&core.db, "SELECT count(*) FROM dedup_suggestions WHERE status='dismissed'"), 1, "dismissed 保留");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
+}
