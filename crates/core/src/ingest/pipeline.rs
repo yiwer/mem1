@@ -463,9 +463,10 @@ fn head_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// tag 阶段（FR-105）：LLM 建议 ≤5 个标签 → ai_suggest_tags（FR-104 唯一 AI 入口）。
-/// 用 LLM 为单文档补荐标签（resolve 后的版本，供 dream 批量复用——避免逐文档重复 resolve）。
-/// 只 INSERT ai/suggested（FR-104）；返回新增建议数。
+/// 用 LLM 为单文档补荐 ≤5 个标签（resolve 后版本，供 dream 批量复用——避免逐文档重复 resolve）。
+/// 经 ai_suggest_tags 入库（FR-104 唯一 AI 标签入口）：只 INSERT ai/suggested，绝不清除任何既有行——
+/// ai/confirmed 是用户裁决产物、ai/rejected 是用户否决记录，重跑一律保留（INSERT OR IGNORE + 与 user
+/// 同名跳过自然合并；dream 重扫已打标文档时此不变量尤为关键）。返回新增建议数。
 pub fn suggest_tags_with_resolved(
     core: &crate::app::AppCore,
     doc_id: i64,
@@ -478,6 +479,10 @@ pub fn suggest_tags_with_resolved(
 不要任何解释或代码块标记。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
+    // 2048：推理模型（deepseek-v4-flash 等）非流式先产出 reasoning token，推理量随机波动很大——实测同一
+    // 3000 字输入两次推理为 82 / 465 token，512 会被偶发推理峰值占满导致正文截断（finish_reason=length）
+    // → content 空。2048 给峰值留余量；按实际 token 计费，正常仅产 ~100 token，抬高上限近乎零成本
+    // （max_tokens 对推理模型只是安全上限，真实产出由「≤5 个短标签」提示词约束——验收实证）。
     let raw = core.llm.chat_once(
         resolved, "tagging",
         &[ChatMessage { role: "user".into(), content: prompt }],
@@ -508,6 +513,7 @@ pub fn suggest_tags_for_doc(core: &crate::app::AppCore, doc_id: i64, text: &str)
     suggest_tags_with_resolved(core, doc_id, text, &resolved)
 }
 
+/// tag 阶段（FR-105）：摄取管线软阶段，委托 suggest_tags_for_doc（含 resolve）。
 fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> {
     suggest_tags_for_doc(core, doc_id, text)?;
     Ok(())
