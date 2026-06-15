@@ -158,8 +158,8 @@ pub fn build_graph(db: &Db) -> Result<BuildStats> {
         let tx = c.transaction()?;
         let now = crate::jobs::now_ms();
         tx.execute(
-            "INSERT INTO dream_runs(started_at, finished_at, status, stats, cost_estimate)
-             VALUES (?1, ?1, 'ok', ?2, 0)",
+            "INSERT INTO dream_runs(started_at, finished_at, status, stats, cost_estimate, kind)
+             VALUES (?1, ?1, 'ok', ?2, 0, 'graph')",
             rusqlite::params![now, stats_json],
         )?;
         let run_id = tx.last_insert_rowid();

@@ -116,6 +116,7 @@ async fn run_dream_suggests_for_gap_docs_only_and_preserves_user_tags() {
         &format!("SELECT count(*) FROM doc_tags WHERE doc_id={tagged} AND origin='ai'")), 0);
     assert_eq!(user_tag_pairs(&core.db), before, "用户标签集合必须零变化（FR-404）");
     assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE status='ok'"), 1);
+    assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE kind='tagging'"), 1, "run_dream 写 kind='tagging'");
 }
 
 #[tokio::test(flavor = "multi_thread")]

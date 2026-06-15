@@ -136,7 +136,7 @@ pub struct SummaryStats {
 pub fn run_summary(core: &AppCore, period: Period, label: &str) -> Result<SummaryStats> {
     let run_start = crate::jobs::now_ms();
     let run_id = core.db.write(move |c| {
-        c.execute("INSERT INTO dream_runs(started_at, status) VALUES (?1, 'running')", [run_start])?;
+        c.execute("INSERT INTO dream_runs(started_at, status, kind) VALUES (?1, 'running', 'summary')", [run_start])?;
         Ok(c.last_insert_rowid())
     })?;
 

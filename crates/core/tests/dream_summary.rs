@@ -172,6 +172,7 @@ async fn run_summary_generates_doc_and_preserves_user_tags() {
     );
     assert!(count(&core.db, "SELECT count(*) FROM jobs WHERE kind='ingest'") >= 1, "ingest 已入队");
     assert_eq!(user_tag_pairs(&core.db), before, "用户标签集合必须零变化（FR-404）");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE kind='summary'"), 1, "run_summary 写 kind='summary'");
 }
 
 #[tokio::test(flavor = "multi_thread")]

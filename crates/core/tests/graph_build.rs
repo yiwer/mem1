@@ -204,6 +204,7 @@ fn build_graph_persists_edges_and_run_and_replaces() {
     assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE origin='ai'"), 2);
     assert_eq!(count_sql(&db, "SELECT count(*) FROM dream_runs"), 1);
     assert_eq!(count_sql(&db, "SELECT count(*) FROM edges WHERE run_id IS NOT NULL AND origin='ai'"), 2);
+    assert_eq!(count_sql(&db, "SELECT count(*) FROM dream_runs WHERE kind='graph'"), 1, "graph build 写 kind='graph'");
 
     // 再次构建：整体替换（仍 2 条边，dream_runs 增至 2）
     build::build_graph(&db).unwrap();

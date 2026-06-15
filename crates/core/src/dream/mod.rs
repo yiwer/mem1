@@ -53,7 +53,7 @@ pub(crate) fn finalize(db: &Db, run_id: i64, status: &str, stats_json: String, c
 pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
     let run_start = crate::jobs::now_ms();
     let run_id = core.db.write(move |c| {
-        c.execute("INSERT INTO dream_runs(started_at, status) VALUES (?1, 'running')", [run_start])?;
+        c.execute("INSERT INTO dream_runs(started_at, status, kind) VALUES (?1, 'running', 'tagging')", [run_start])?;
         Ok(c.last_insert_rowid())
     })?;
 
