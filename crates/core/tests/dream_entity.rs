@@ -48,6 +48,15 @@ fn parse_extracted_handles_plain_fenced_and_bad() {
     // 坏 JSON → None
     assert!(entity::parse_extracted("不是 JSON").is_none());
     assert!(entity::parse_extracted("").is_none());
+    // 前缀散文 + JSON 收尾无干扰 → 仍能解析（find('{') 跳过前缀）
+    let pre = entity::parse_extracted(r#"这是结果：{"entities":[],"relations":[]}"#).unwrap();
+    assert!(pre.entities.is_empty() && pre.relations.is_empty());
+    // JSON 之后还有含 '}' 的散文 → rfind('}') 过取、解析失败 → None（已知约束：要求只输出 JSON）
+    assert!(entity::parse_extracted(r#"{"entities":[],"relations":[]} 见此}"#).is_none());
+    // relations 键缺失 → #[serde(default)] 给空 Vec（锁住默认值，防误删）
+    let no_rel = entity::parse_extracted(r#"{"entities":[{"name":"甲"}]}"#).unwrap();
+    assert_eq!(no_rel.entities, vec![ExEntity { name: "甲".into(), entity_type: None }]);
+    assert!(no_rel.relations.is_empty());
 }
 
 #[test]
