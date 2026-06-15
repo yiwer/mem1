@@ -171,3 +171,10 @@ export interface DreamRunRow {
   status: string; stats: string | null; cost: number | null;
 }
 export interface DocSuggestion { doc_id: number; title: string; tags: string[] }
+
+// ── Auto-dream SP-2 周期摘要 ────────────────────────────────────────────────
+export type Period = "week" | "month";
+export interface SummaryEstimate { period: Period; docs: number; est_tokens: number; est_cost: number | null }
+export interface SummaryRow {
+  run_id: number; doc_id: number; title: string; created_at: number; status: string; cost: number | null;
+}
