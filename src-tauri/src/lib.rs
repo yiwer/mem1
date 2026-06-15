@@ -199,6 +199,11 @@ pub fn run() {
                 }));
             }
             core.start_workers(2);
+            // 启动即补一次到期检查 + 起 30min tick 调度线程（关闭时零入队）
+            if let Err(e) = mem1_core::dream::schedule::check_and_enqueue_due(&core) {
+                tracing::warn!("启动调度检查失败: {e:#}");
+            }
+            mem1_core::dream::schedule::start_scheduler(core.clone());
             tracing::info!("job worker 已启动（ingest handler 已注册）");
             start_mcp(&app.handle().clone(), core.clone());
             Ok(())
