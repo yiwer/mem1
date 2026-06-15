@@ -32,6 +32,8 @@ pub struct Price {
     pub completion_per_1m: f64,
 }
 
+fn default_dream_cost_cap() -> f64 { 5.0 }
+
 fn default_price_table() -> BTreeMap<String, Price> {
     // 行情随时变——此表是出厂参考价，用户可直接改 settings.json（UI 编辑 P1）
     let mut t = BTreeMap::new();
@@ -60,6 +62,9 @@ pub struct Settings {
     /// 模型单价表（人民币元/百万 token）。出厂值仅供参考，用户可改 settings.json（§11.4）。
     #[serde(default = "default_price_table")]
     pub price_table: BTreeMap<String, Price>,
+    /// Auto-dream 单次 run 费用上限（¥，套 price_table 估算口径，非账单）。默认宽松。
+    #[serde(default = "default_dream_cost_cap")]
+    pub dream_cost_cap: f64,
 }
 
 /// 前向兼容契约（M2+）：本结构**没有** `#[serde(default)]`——给它新增字段时
@@ -87,6 +92,7 @@ impl Default for Settings {
             task_models: TaskModels::default(),
             embedding_dim: 1024,
             price_table: default_price_table(),
+            dream_cost_cap: default_dream_cost_cap(),
         }
     }
 }
@@ -279,6 +285,16 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded.task_models.embed.as_ref().unwrap().model, DASHSCOPE_EMBED_MODEL);
         assert_eq!(loaded.embedding_dim, 512);
+    }
+
+    #[test]
+    fn dream_cost_cap_defaults_and_backfills() {
+        assert_eq!(Settings::default().dream_cost_cap, 5.0);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        // 旧文件无该字段 → 回填 5.0（字段级 serde default）
+        std::fs::write(&p, r#"{ "offline": false }"#).unwrap();
+        assert_eq!(Settings::load(&p).unwrap().dream_cost_cap, 5.0);
     }
 
 }
