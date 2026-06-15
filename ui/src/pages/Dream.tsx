@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { DreamRunRow, Period, SummaryEstimate, SummaryRow } from "../api/types";
+import type { DedupPair, DreamRunRow, Period, SummaryEstimate, SummaryRow } from "../api/types";
 
 const IN_TAURI = isTauri();
 
@@ -45,6 +45,11 @@ export default function Dream() {
     queryFn: () => api.summaryList(50),
     enabled: IN_TAURI,
   });
+  const dups = useQuery({
+    queryKey: ["dream", "dedup"],
+    queryFn: () => api.dedupList(50),
+    enabled: IN_TAURI,
+  });
 
   const onStart = async () => {
     setEstimating(true);
@@ -72,6 +77,15 @@ export default function Dream() {
         }
       },
     });
+  };
+
+  const onFindDup = async () => {
+    try {
+      const id = await api.dedupRun();
+      message.info(id == null ? "已有查重任务进行中" : "查重已入队（完成后自动刷新）");
+    } catch (e) {
+      message.error(`查重失败：${String(e)}`);
+    }
   };
 
   const onGenerate = async (period: Period) => {
@@ -151,7 +165,7 @@ export default function Dream() {
                     try {
                       const o = await api.dreamRollback(r.id);
                       void message.success(
-                        `已撤销（移除 ${o.removed_tags} 个建议${o.removed_doc ? " + 回顾文档" : ""}）`,
+                        `已撤销（移除 ${o.removed_tags} 个标签建议${o.removed_doc ? " + 回顾文档" : ""}${o.removed_dedup ? ` + ${o.removed_dedup} 个重复建议` : ""}）`,
                       );
                     } catch (e) {
                       void message.error(`撤销失败：${String(e)}`);
@@ -251,6 +265,35 @@ export default function Dream() {
           columns={columns}
           pagination={{ pageSize: 10 }}
         />
+      </Card>
+
+      <Card
+        title="重复内容"
+        size="small"
+        extra={<Button onClick={onFindDup}>查找重复</Button>}
+      >
+        <Typography.Paragraph type="secondary">
+          找内容高度重复的文档对（仅建议，绝不自动合并/删除）
+        </Typography.Paragraph>
+        {(dups.data?.length ?? 0) === 0 ? (
+          <Empty description="没有疑似重复" />
+        ) : (
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            {dups.data!.map((p: DedupPair) => (
+              <Space key={p.id} wrap>
+                <Button type="link" onClick={() => nav(`/doc/${p.doc_a}`)}>{p.title_a}</Button>
+                <span>↔</span>
+                <Button type="link" onClick={() => nav(`/doc/${p.doc_b}`)}>{p.title_b}</Button>
+                <Typography.Text type="secondary">{(p.similarity * 100).toFixed(0)}%</Typography.Text>
+                <Button size="small" onClick={async () => {
+                  try { await api.dedupDismiss(p.id); message.success("已忽略"); }
+                  catch (e) { message.error(`忽略失败：${String(e)}`); }
+                  finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                }}>忽略</Button>
+              </Space>
+            ))}
+          </Space>
+        )}
       </Card>
 
       {selRun != null && (

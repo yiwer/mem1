@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, DocSuggestion,
+  ConnectivityReport, DateDim, DeleteOutcome, DedupPair, DocDetail, DocFilters, DocPage, DocSuggestion,
   DreamEstimate, DreamRunRow, GraphData,
   IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, Period, PrivacyRow, QaEvent,
   ReembedEstimate, RollbackOutcome, SearchFilters, SearchMode, SearchOutput, SettingsOverview,
@@ -75,6 +75,11 @@ export const api = {
     invoke<void>("set_dream_schedule", { autoTag, autoSummary }),
   dreamCancel: () => invoke<void>("dream_cancel"),
   dreamRollback: (runId: number) => invoke<RollbackOutcome>("dream_rollback", { runId }),
+
+  // ── Auto-dream SP-4a dedup commands ─────────────────────────────────────
+  dedupRun: () => invoke<number | null>("dedup_run"),
+  dedupList: (limit: number) => invoke<DedupPair[]>("dedup_list", { limit }),
+  dedupDismiss: (id: number) => invoke<boolean>("dedup_dismiss", { id }),
 };
 
 // Re-export types used in pages to avoid direct imports from "./types" in some files

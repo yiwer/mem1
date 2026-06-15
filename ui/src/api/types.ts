@@ -180,4 +180,6 @@ export interface SummaryRow {
   run_id: number; doc_id: number; title: string; created_at: number; status: string; cost: number | null;
 }
 
-export interface RollbackOutcome { removed_tags: number; removed_doc: boolean }
+export interface RollbackOutcome { removed_tags: number; removed_doc: boolean; removed_dedup: number }
+
+export interface DedupPair { id: number; doc_a: number; title_a: string; doc_b: number; title_b: string; similarity: number }
