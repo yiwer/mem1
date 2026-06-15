@@ -1,9 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ConnectivityReport, DateDim, DeleteOutcome, DedupPair, DocDetail, DocFilters, DocPage, DocSuggestion,
-  DreamEstimate, DreamRunRow, GraphData,
+  DocEntitySuggestion, DreamEstimate, DreamRunRow, EntityEstimate, GraphData,
   IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, Period, PrivacyRow, QaEvent,
-  ReembedEstimate, RollbackOutcome, SearchFilters, SearchMode, SearchOutput, SettingsOverview,
+  ReembedEstimate, RelationSuggestion, RollbackOutcome, SearchFilters, SearchMode, SearchOutput, SettingsOverview,
   SummaryEstimate, SummaryRow, TagCount, TaskModels, UploadOutcome, UsageSummary,
 } from "./types";
 
@@ -80,6 +80,16 @@ export const api = {
   dedupRun: () => invoke<number | null>("dedup_run"),
   dedupList: (limit: number) => invoke<DedupPair[]>("dedup_list", { limit }),
   dedupDismiss: (id: number) => invoke<boolean>("dedup_dismiss", { id }),
+
+  // ── Auto-dream SP-4b entity commands ─────────────────────────────────────
+  entityEstimate: () => invoke<EntityEstimate>("entity_estimate"),
+  entityRun: () => invoke<number | null>("entity_run"),
+  entityList: (limit: number) => invoke<DocEntitySuggestion[]>("entity_list", { limit }),
+  relationList: (limit: number) => invoke<RelationSuggestion[]>("relation_list", { limit }),
+  entityResolve: (docId: number, entityId: number, accept: boolean) =>
+    invoke<boolean>("entity_resolve", { docId, entityId, accept }),
+  relationResolve: (relId: number, accept: boolean) =>
+    invoke<boolean>("relation_resolve", { relId, accept }),
 };
 
 // Re-export types used in pages to avoid direct imports from "./types" in some files

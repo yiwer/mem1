@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { DedupPair, DreamRunRow, Period, SummaryEstimate, SummaryRow } from "../api/types";
+import type { DedupPair, DocEntitySuggestion, DreamRunRow, EntitySug, Period, RelationSuggestion, SummaryEstimate, SummaryRow } from "../api/types";
 
 const IN_TAURI = isTauri();
 
@@ -29,6 +29,7 @@ export default function Dream() {
   const [selRun, setSelRun] = useState<number | null>(null);
   const [estimating, setEstimating] = useState(false);
   const [generating, setGenerating] = useState<Period | null>(null);
+  const [extracting, setExtracting] = useState(false);
 
   const runs = useQuery({
     queryKey: ["dream", "runs"],
@@ -48,6 +49,16 @@ export default function Dream() {
   const dups = useQuery({
     queryKey: ["dream", "dedup"],
     queryFn: () => api.dedupList(50),
+    enabled: IN_TAURI,
+  });
+  const ents = useQuery({
+    queryKey: ["dream", "entities"],
+    queryFn: () => api.entityList(50),
+    enabled: IN_TAURI,
+  });
+  const rels = useQuery({
+    queryKey: ["dream", "relations"],
+    queryFn: () => api.relationList(50),
     enabled: IN_TAURI,
   });
 
@@ -86,6 +97,38 @@ export default function Dream() {
     } catch (e) {
       message.error(`查重失败：${String(e)}`);
     }
+  };
+
+  const onExtract = async () => {
+    setExtracting(true);
+    let e;
+    try {
+      e = await api.entityEstimate();
+    } catch (err) {
+      message.error(`估算失败：${String(err)}`);
+      return;
+    } finally {
+      setExtracting(false);
+    }
+    if (e.docs === 0) {
+      message.info("没有待抽取的新文档");
+      return;
+    }
+    const costText = e.est_cost == null ? "费用未知（模型无定价）" : `~¥${e.est_cost.toFixed(4)}`;
+    modal.confirm({
+      title: "抽取实体与关系",
+      content: `将为 ${e.docs} 篇文档抽取实体与关系，预计 ~${e.est_tokens} tokens，${costText}。`,
+      okText: "开始",
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          const id = await api.entityRun();
+          message[id == null ? "info" : "success"](id == null ? "已有抽取任务进行中" : "已加入抽取队列");
+        } catch (err) {
+          message.error(`抽取失败：${String(err)}`);
+        }
+      },
+    });
   };
 
   const onGenerate = async (period: Period) => {
@@ -165,7 +208,7 @@ export default function Dream() {
                     try {
                       const o = await api.dreamRollback(r.id);
                       void message.success(
-                        `已撤销（移除 ${o.removed_tags} 个标签建议${o.removed_doc ? " + 回顾文档" : ""}${o.removed_dedup ? ` + ${o.removed_dedup} 个重复建议` : ""}）`,
+                        `已撤销（移除 ${o.removed_tags} 个标签建议${o.removed_doc ? " + 回顾文档" : ""}${o.removed_dedup ? ` + ${o.removed_dedup} 个重复建议` : ""}${o.removed_entities ? ` + ${o.removed_entities} 实体` : ""}${o.removed_relations ? ` + ${o.removed_relations} 关系` : ""}）`,
                       );
                     } catch (e) {
                       void message.error(`撤销失败：${String(e)}`);
@@ -288,6 +331,67 @@ export default function Dream() {
                 <Button size="small" onClick={async () => {
                   try { await api.dedupDismiss(p.id); message.success("已忽略"); }
                   catch (e) { message.error(`忽略失败：${String(e)}`); }
+                  finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                }}>忽略</Button>
+              </Space>
+            ))}
+          </Space>
+        )}
+      </Card>
+
+      <Card
+        title="实体与关系"
+        size="small"
+        extra={<Button onClick={onExtract} loading={extracting}>抽取实体</Button>}
+      >
+        <Typography.Paragraph type="secondary">
+          找文档里的概念实体与关系（仅建议，确认后生效）
+        </Typography.Paragraph>
+        <Typography.Text strong>实体</Typography.Text>
+        {(ents.data?.length ?? 0) === 0 ? (
+          <Empty description="没有待确认的实体建议" />
+        ) : (
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            {ents.data!.map((p: DocEntitySuggestion) => (
+              <Space key={p.doc_id} orientation="vertical" style={{ width: "100%" }}>
+                <Button type="link" onClick={() => nav(`/doc/${p.doc_id}`)}>{p.title}</Button>
+                <Space wrap>
+                  {p.entities.map((en: EntitySug) => (
+                    <Space key={en.entity_id} wrap>
+                      <Tag>{en.name}{en.entity_type ? ` · ${en.entity_type}` : ""}</Tag>
+                      <Button size="small" onClick={async () => {
+                        try { await api.entityResolve(p.doc_id, en.entity_id, true); }
+                        catch (err) { message.error(`确认失败：${String(err)}`); }
+                        finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                      }}>确认</Button>
+                      <Button size="small" onClick={async () => {
+                        try { await api.entityResolve(p.doc_id, en.entity_id, false); }
+                        catch (err) { message.error(`忽略失败：${String(err)}`); }
+                        finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                      }}>忽略</Button>
+                    </Space>
+                  ))}
+                </Space>
+              </Space>
+            ))}
+          </Space>
+        )}
+        <Typography.Text strong style={{ display: "block", marginTop: 12 }}>关系</Typography.Text>
+        {(rels.data?.length ?? 0) === 0 ? (
+          <Empty description="没有待确认的关系建议" />
+        ) : (
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            {rels.data!.map((r: RelationSuggestion) => (
+              <Space key={r.id} wrap>
+                <span>{r.src_name} —{r.relation}→ {r.dst_name}</span>
+                <Button size="small" onClick={async () => {
+                  try { await api.relationResolve(r.id, true); }
+                  catch (err) { message.error(`确认失败：${String(err)}`); }
+                  finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                }}>确认</Button>
+                <Button size="small" onClick={async () => {
+                  try { await api.relationResolve(r.id, false); }
+                  catch (err) { message.error(`忽略失败：${String(err)}`); }
                   finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
                 }}>忽略</Button>
               </Space>
