@@ -1,0 +1,84 @@
+//! Auto-dream SP-3 回滚（FR-403）：按 kind 撤销一条 run 的 AI 产出。
+//! FR-404 红线：只删 origin='ai' AND status='suggested'（AI 未确认建议）与 AI 回顾文档，
+//! 绝不触 origin='user' 或已 confirmed/rejected 的行。
+use crate::app::AppCore;
+use anyhow::Result;
+use rusqlite::OptionalExtension;
+use serde::Serialize;
+
+#[derive(Debug, Serialize, PartialEq, Default)]
+pub struct RollbackOutcome {
+    pub removed_tags: usize,
+    pub removed_doc: bool,
+}
+
+struct RunRow {
+    kind: String,
+    started_at: i64,
+    finished_at: Option<i64>,
+    report_doc_id: Option<i64>,
+    status: String,
+}
+
+/// 撤销一条 run 的 AI 产出。仅 status IN('ok','partial') 处理，否则幂等返回零。
+pub fn rollback_run(core: &AppCore, run_id: i64) -> Result<RollbackOutcome> {
+    let row: Option<RunRow> = core.db.read(move |c| {
+        Ok(c
+            .query_row(
+                "SELECT kind, started_at, finished_at, report_doc_id, status FROM dream_runs WHERE id=?1",
+                [run_id],
+                |r| {
+                    Ok(RunRow {
+                        kind: r.get(0)?,
+                        started_at: r.get(1)?,
+                        finished_at: r.get(2)?,
+                        report_doc_id: r.get(3)?,
+                        status: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    })?;
+    let Some(row) = row else { return Ok(RollbackOutcome::default()) };
+    if row.status != "ok" && row.status != "partial" {
+        return Ok(RollbackOutcome::default()); // running/failed/已 rolled_back → 幂等 no-op
+    }
+
+    let mut out = RollbackOutcome::default();
+    match row.kind.as_str() {
+        "summary" => {
+            if let Some(doc_id) = row.report_doc_id {
+                // 先解除 FK 引用（同时标 rolled_back），再删文档，避免 FOREIGN KEY 约束失败。
+                core.db.write(move |c| {
+                    c.execute(
+                        "UPDATE dream_runs SET report_doc_id=NULL, status='rolled_back' WHERE id=?1",
+                        [run_id],
+                    )?;
+                    Ok(())
+                })?;
+                out.removed_doc = crate::delete::delete_document(&core.db, &core.data, doc_id)?;
+                return Ok(out); // 已标 rolled_back，跳过末尾通用更新
+            }
+        }
+        "tagging" => {
+            // 时间窗归属（doc_tags 无 run_id）：只删此 run 窗内仍为 'suggested' 的 ai 行。
+            // 已 confirmed/rejected（用户决定）一律不动——FR-404。
+            let finished = row.finished_at.unwrap_or(row.started_at);
+            let (start, end) = (row.started_at, finished);
+            out.removed_tags = core.db.write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM doc_tags WHERE origin='ai' AND status='suggested'
+                     AND created_at BETWEEN ?1 AND ?2",
+                    [start, end],
+                )?)
+            })?;
+        }
+        _ => {} // 'graph' 等：dream 回滚不处理（图谱独立重建）
+    }
+
+    core.db.write(move |c| {
+        c.execute("UPDATE dream_runs SET status='rolled_back' WHERE id=?1", [run_id])?;
+        Ok(())
+    })?;
+    Ok(out)
+}

@@ -50,6 +50,89 @@ async fn tag_env(tags_json: &str) -> (tempfile::TempDir, Arc<AppCore>, wiremock:
     (dir, core, server)
 }
 
+fn add_tag(db: &Db, doc_id: i64, tag_id: i64, origin: &str, status: &str, created_at: i64) {
+    let (origin, status) = (origin.to_string(), status.to_string());
+    db.write(move |c| {
+        c.execute("INSERT OR IGNORE INTO tags(id,name,created_at) VALUES (?1,?1||'',0)", [tag_id])?;
+        c.execute(
+            "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at) VALUES (?1,?2,?3,?4,?5)",
+            rusqlite::params![doc_id, tag_id, origin, status, created_at],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+fn seed_run_full(db: &Db, kind: &str, started: i64, finished: i64, report_doc: Option<i64>) -> i64 {
+    let kind = kind.to_string();
+    db.write(move |c| {
+        c.execute(
+            "INSERT INTO dream_runs(started_at, finished_at, status, kind, report_doc_id)
+             VALUES (?1, ?2, 'ok', ?3, ?4)",
+            rusqlite::params![started, finished, kind, report_doc],
+        )?;
+        Ok(c.last_insert_rowid())
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_tagging_removes_suggested_keeps_user_decisions() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let doc = seed_at(&core.db, "d", Some("正文"), 1000);
+    add_tag(&core.db, doc, 1, "ai", "suggested", 150);   // 窗内 → 应删
+    add_tag(&core.db, doc, 2, "ai", "confirmed", 150);   // 用户已确认 → 保留
+    add_tag(&core.db, doc, 3, "ai", "rejected", 150);    // 用户已拒绝 → 保留
+    add_tag(&core.db, doc, 4, "user", "confirmed", 150); // 用户标签 → 保留
+    add_tag(&core.db, doc, 5, "ai", "suggested", 999);   // 窗外 → 保留
+    let run = seed_run_full(&core.db, "tagging", 100, 200, None);
+
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run))
+        .await.unwrap().unwrap();
+    assert_eq!(out.removed_tags, 1, "只删窗内 suggested 的 ai 行");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags WHERE status='suggested' AND created_at BETWEEN 100 AND 200"), 0);
+    // FR-404：confirmed/rejected/user/窗外 全保留
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags WHERE tag_id IN (2,3,4,5)"), 4, "用户决定与窗外不动");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1, "run 标 rolled_back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_summary_deletes_doc() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let doc = seed_at(&core.db, "周回顾 · 最近7天", Some("回顾正文"), 1000);
+    let run = seed_run_full(&core.db, "summary", 100, 200, Some(doc));
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run))
+        .await.unwrap().unwrap();
+    assert!(out.removed_doc, "摘要回滚删回顾文档");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM documents WHERE id={doc}")), 0, "文档行消失");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_is_idempotent() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let run = seed_run_full(&core.db, "tagging", 100, 200, None);
+    let core2 = core.clone();
+    let _ = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run)).await.unwrap().unwrap();
+    let core3 = core.clone();
+    let out2 = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core3, run)).await.unwrap().unwrap();
+    assert_eq!(out2, mem1_core::dream::rollback::RollbackOutcome::default(), "再次回滚 no-op 零");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_graph_kind_is_noop_for_tags() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let doc = seed_at(&core.db, "d", Some("正文"), 1000);
+    add_tag(&core.db, doc, 1, "ai", "suggested", 150); // 窗内
+    let run = seed_run_full(&core.db, "graph", 100, 200, None);
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run)).await.unwrap().unwrap();
+    assert_eq!(out.removed_tags, 0, "graph kind 不当作 tagging 删标签");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags WHERE status='suggested'"), 1, "标签未动");
+}
+
 // 取消的「运行中」行为依赖并发置位，单测不确定；故确定性覆盖聚焦：
 // (1) 未取消的 run 正常完成为 ok（基线）；(2) dream_cancel 把排队 job 标 cancelled。
 // 运行中边界停（partial）由人工冒烟覆盖。run_dream 入口 store(false) 保证不被陈旧 flag 误取消。
