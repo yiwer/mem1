@@ -11,6 +11,8 @@ pub struct RollbackOutcome {
     pub removed_tags: usize,
     pub removed_doc: bool,
     pub removed_dedup: usize,
+    pub removed_entities: usize,
+    pub removed_relations: usize,
 }
 
 struct RunRow {
@@ -79,6 +81,21 @@ pub fn rollback_run(core: &AppCore, run_id: i64) -> Result<RollbackOutcome> {
             out.removed_dedup = core.db.write(move |c| {
                 Ok(c.execute(
                     "DELETE FROM dedup_suggestions WHERE run_id=?1 AND status='suggested'",
+                    [run_id],
+                )?)
+            })?;
+        }
+        "entity" => {
+            // 删此 run 仍 'suggested' 的实体提及与关系；confirmed/rejected 保留。
+            out.removed_entities = core.db.write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM doc_entities WHERE run_id=?1 AND status='suggested'",
+                    [run_id],
+                )?)
+            })?;
+            out.removed_relations = core.db.write(move |c| {
+                Ok(c.execute(
+                    "DELETE FROM entity_relations WHERE run_id=?1 AND status='suggested'",
                     [run_id],
                 )?)
             })?;

@@ -187,3 +187,25 @@ async fn rollback_dedup_removes_suggested_keeps_dismissed() {
     assert_eq!(count(&core.db, "SELECT count(*) FROM dedup_suggestions WHERE status='dismissed'"), 1, "dismissed 保留");
     assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_entity_removes_suggested_keeps_confirmed() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let d = seed_at(&core.db, "甲", Some("正文"), 1000);
+    let run = seed_run_full(&core.db, "entity", 100, 200, None);
+    core.db.write(move |c| {
+        c.execute("INSERT INTO entities(id,name,created_at) VALUES (1,'A',0),(2,'B',0)", [])?;
+        c.execute("INSERT INTO doc_entities(doc_id,entity_id,origin,status,run_id,created_at) VALUES (?1,1,'ai','suggested',?2,0)", rusqlite::params![d, run])?;
+        c.execute("INSERT INTO doc_entities(doc_id,entity_id,origin,status,run_id,created_at) VALUES (?1,2,'ai','confirmed',?2,0)", rusqlite::params![d, run])?;
+        c.execute("INSERT INTO entity_relations(src_entity_id,dst_entity_id,relation,origin,status,doc_id,run_id,created_at) VALUES (1,2,'用于','ai','suggested',?1,?2,0)", rusqlite::params![d, run])?;
+        Ok(())
+    }).unwrap();
+
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run)).await.unwrap().unwrap();
+    assert_eq!(out.removed_entities, 1, "删 suggested 实体提及");
+    assert_eq!(out.removed_relations, 1, "删 suggested 关系");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_entities WHERE status='confirmed'"), 1, "confirmed 保留");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_entities WHERE status='suggested'"), 0);
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
+}
