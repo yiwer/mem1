@@ -195,6 +195,7 @@ pub fn run() {
                 jobs.register("dream", mem1_core::dream::dream_handler(core.clone()));
                 jobs.register("dream_summary", mem1_core::dream::summary::summary_handler(core.clone()));
                 jobs.register("dedup", mem1_core::dream::dedup::dedup_handler());
+                jobs.register("entity", mem1_core::dream::entity::entity_handler(core.clone()));
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));

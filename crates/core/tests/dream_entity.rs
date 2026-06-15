@@ -1,6 +1,9 @@
+use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::db::Db;
 use mem1_core::dream::entity::{self, ExEntity, ExRel};
-use mem1_core::settings::{ModelBinding, Price, Settings};
+use mem1_core::secrets::MemorySecretStore;
+use mem1_core::settings::{ModelBinding, Price, ProviderConfig, Settings};
+use std::sync::Arc;
 
 fn open() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
@@ -75,4 +78,101 @@ fn entity_estimate_counts_gap_and_prices() {
     let mut s2 = Settings::default();
     s2.task_models.tagging = Some(ModelBinding { provider: "p".into(), model: "未知".into() });
     assert_eq!(entity::entity_estimate(&db, &s2).unwrap().est_cost, None);
+}
+
+/// chat 端点恒返回固定 JSON content；Tagging 绑定指向 mock。
+async fn entity_env(content: &str) -> (tempfile::TempDir, Arc<AppCore>, wiremock::MockServer) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _g) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    let server = wiremock::MockServer::start().await;
+    let body = serde_json::json!({
+        "choices": [{ "message": { "content": content } }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 0 }
+    });
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.providers.push(ProviderConfig {
+            name: "mock".into(),
+            base_url: server.uri(),
+            model: "m".into(),
+            api_key_ref: "provider/mock".into(),
+            no_embedding: true,
+        });
+        s.task_models.tagging = Some(ModelBinding { provider: "mock".into(), model: "m".into() });
+    }
+    core.secrets.set("provider/mock", "k").unwrap();
+    (dir, core, server)
+}
+
+const SAMPLE: &str = r#"{"entities":[{"name":"Rust","type":"概念"},{"name":"mem1","type":"项目"}],"relations":[{"src":"Rust","dst":"mem1","relation":"用于"},{"src":"X","dst":"mem1","relation":"无效"}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_entity_extracts_and_preserves_user_data() {
+    let (_d, core, _s) = entity_env(SAMPLE).await;
+    let d1 = seed_doc_text(&core.db, "甲", Some("正文"));
+    let d2 = seed_doc_text(&core.db, "乙", Some("正文"));
+    let tags_before = count(&core.db, "SELECT count(*) FROM doc_tags");
+
+    let core2 = core.clone();
+    let stats = tokio::task::spawn_blocking(move || mem1_core::dream::entity::run_entity(&core2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.processed, 2);
+    // 实体按 name 去重（Rust/mem1 共 2 实体，跨两文档复用）
+    assert_eq!(count(&core.db, "SELECT count(*) FROM entities"), 2, "同名去重");
+    // 每文档 2 条 doc_entities（Rust+mem1），共 4
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM doc_entities WHERE origin='ai' AND status='suggested'"),
+        4
+    );
+    // 关系：Rust→mem1 有效（UNIQUE(src,dst,relation,origin) 跨文档去重为 1）；X→mem1 因 X 不在本次实体集被丢弃
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM entity_relations WHERE status='suggested'"),
+        1,
+        "悬空关系丢弃 + 去重"
+    );
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM dream_runs WHERE kind='entity' AND status='ok'"),
+        1
+    );
+    // FR-404：不触 doc_tags
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags"), tags_before);
+    let _ = (d1, d2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_entity_skips_already_processed_gap() {
+    let (_d, core, _s) = entity_env(SAMPLE).await;
+    let d = seed_doc_text(&core.db, "甲", Some("正文"));
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::entity::run_entity(&core2))
+        .await
+        .unwrap()
+        .unwrap();
+    // 该文档已有 suggested 实体 → 第二次 run 视为非缺口，跳过
+    let core3 = core.clone();
+    let stats2 =
+        tokio::task::spawn_blocking(move || mem1_core::dream::entity::run_entity(&core3))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stats2.processed, 0, "已处理文档不再抽取");
+    let _ = d;
+}
+
+#[test]
+fn enqueue_entity_guards_reentry() {
+    let (_d, db) = open();
+    assert!(mem1_core::dream::entity::enqueue_entity(&db).unwrap().is_some());
+    assert!(mem1_core::dream::entity::enqueue_entity(&db).unwrap().is_none());
 }
