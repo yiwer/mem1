@@ -20,20 +20,21 @@ pub struct DreamStats {
     pub aborted_at_cap: bool,
 }
 
-/// 累计本 run 实际成本：SUM(tokens since run_start, task='tagging') × price。price=None → 0（无定价不约束）。
-fn run_cost(db: &Db, run_start: i64, price: &Option<Price>) -> Result<f64> {
+/// 累计某 task 自 run_start 起的实际成本：SUM(tokens) × price。price=None → 0（无定价不约束）。
+pub(crate) fn run_cost(db: &Db, run_start: i64, task: &str, price: &Option<Price>) -> Result<f64> {
     let Some(p) = price else { return Ok(0.0) };
+    let task = task.to_string();
     let (pt, ct): (i64, i64) = db.read(move |c| {
         Ok(c.query_row(
             "SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0)
-             FROM llm_usage WHERE ts >= ?1 AND task='tagging'",
-            [run_start], |r| Ok((r.get(0)?, r.get(1)?)),
+             FROM llm_usage WHERE ts >= ?1 AND task = ?2",
+            rusqlite::params![run_start, task], |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     })?;
     Ok(pt as f64 / 1_000_000.0 * p.prompt_per_1m + ct as f64 / 1_000_000.0 * p.completion_per_1m)
 }
 
-fn finalize(db: &Db, run_id: i64, status: &str, stats_json: String, cost: f64) -> Result<()> {
+pub(crate) fn finalize(db: &Db, run_id: i64, status: &str, stats_json: String, cost: f64) -> Result<()> {
     let status = status.to_string();
     db.write(move |c| {
         c.execute(
@@ -86,13 +87,13 @@ pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
             }
             Err(e) => tracing::warn!(doc_id = id, "dream 打标失败（跳过）: {e:#}"),
         }
-        if run_cost(&core.db, run_start, &price)? > cap {
+        if run_cost(&core.db, run_start, "tagging", &price)? > cap {
             stats.aborted_at_cap = true;
             break;
         }
     }
 
-    let cost = run_cost(&core.db, run_start, &price)?;
+    let cost = run_cost(&core.db, run_start, "tagging", &price)?;
     let stats_json = serde_json::json!({
         "processed": stats.processed, "suggested": stats.suggested,
         "docs_with_suggestions": stats.docs_with_suggestions, "aborted_at_cap": stats.aborted_at_cap,

@@ -459,7 +459,7 @@ fn stage_embed(core: &crate::app::AppCore, doc_id: i64) -> Result<()> {
 /// LLM 输入截断上限（控制成本；标签/摘要看头部即可）
 const LLM_INPUT_CHARS: usize = 3_000;
 
-fn head_chars(s: &str, n: usize) -> String {
+pub(crate) fn head_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
