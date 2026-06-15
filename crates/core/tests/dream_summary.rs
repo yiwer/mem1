@@ -38,6 +38,13 @@ fn estimate_window_excludes_old_reviews_and_textless() {
         Ok(())
     })
     .unwrap();
+    // 同时存在一条 report_doc_id 为 NULL 的 run（仿 SP-1 run_dream）——锁住 eligible_docs 的 NOT IN NULL 守卫：
+    // 若守卫被删，NOT IN 子查询含 NULL 会令整个 eligible 为空，下面的 docs==2 断言即失败。
+    db.write(|c| {
+        c.execute("INSERT INTO dream_runs(started_at,status) VALUES (0,'ok')", [])?;
+        Ok(())
+    })
+    .unwrap();
     let e = estimate_summary(&db, Period::Week, &Settings::default()).unwrap();
     assert_eq!(e.docs, 2, "仅窗口内、有正文、非回顾的 2 篇");
     assert!(e.est_tokens > 0);
