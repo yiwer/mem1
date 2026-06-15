@@ -1,5 +1,6 @@
 use crate::AppState;
 use mem1_core::dream::dedup::{self, DedupPair};
+use mem1_core::dream::entity::{self, DocEntitySuggestion, EntityEstimate, RelationSuggestion};
 use mem1_core::dream::rollback::{self, RollbackOutcome};
 use mem1_core::dream::summary::{self, Period, SummaryEstimate};
 use mem1_core::dream::{self, estimate::DreamEstimate, report::{DocSuggestion, DreamRunRow, SummaryRow}};
@@ -157,4 +158,67 @@ pub async fn set_dream_schedule(
     s.dream_auto_tag = auto_tag;
     s.dream_auto_summary = auto_summary;
     s.save(&core.data.settings_path()).map_err(err)
+}
+
+/// 实体抽取估费。
+#[tauri::command]
+pub async fn entity_estimate(state: State<'_, AppState>) -> CmdResult<EntityEstimate> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = core.settings.lock().unwrap().clone();
+        entity::entity_estimate(&core.db, &s)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// 入队实体抽取 run（已有活跃 → None）。
+#[tauri::command]
+pub async fn entity_run(state: State<'_, AppState>) -> CmdResult<Option<i64>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || entity::enqueue_entity(&core.db))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 待确认实体（按文档分组）。
+#[tauri::command]
+pub async fn entity_list(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<DocEntitySuggestion>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || entity::list_entity_suggestions(&core.db, limit))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 待确认关系。
+#[tauri::command]
+pub async fn relation_list(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<RelationSuggestion>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || entity::list_relation_suggestions(&core.db, limit))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 裁决实体建议。
+#[tauri::command]
+pub async fn entity_resolve(state: State<'_, AppState>, doc_id: i64, entity_id: i64, accept: bool) -> CmdResult<bool> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || entity::resolve_entity_suggestion(&core.db, doc_id, entity_id, accept))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 裁决关系建议。
+#[tauri::command]
+pub async fn relation_resolve(state: State<'_, AppState>, rel_id: i64, accept: bool) -> CmdResult<bool> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || entity::resolve_relation_suggestion(&core.db, rel_id, accept))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }

@@ -259,6 +259,12 @@ pub fn run() {
             commands_dream::dedup_run,
             commands_dream::dedup_list,
             commands_dream::dedup_dismiss,
+            commands_dream::entity_estimate,
+            commands_dream::entity_run,
+            commands_dream::entity_list,
+            commands_dream::relation_list,
+            commands_dream::entity_resolve,
+            commands_dream::relation_resolve,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
