@@ -5,6 +5,7 @@ pub mod app;
 pub mod archive;
 pub mod db;
 pub mod delete;
+pub mod dream;
 pub mod graph;
 pub mod ingest;
 pub mod jobs;
