@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, GraphData,
+  ConnectivityReport, DateDim, DeleteOutcome, DocDetail, DocFilters, DocPage, DocSuggestion,
+  DreamEstimate, DreamRunRow, GraphData,
   IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, PrivacyRow, QaEvent,
   ReembedEstimate, SearchFilters, SearchMode, SearchOutput, SettingsOverview, TagCount,
   TaskModels, UploadOutcome, UsageSummary,
@@ -59,6 +60,12 @@ export const api = {
   graphBuild: () => invoke<number | null>("graph_build"),
   graphData: (dim: DateDim, filters: DocFilters) =>
     invoke<GraphData>("graph_data", { dim, filters }),
+
+  // ── Auto-dream commands ──────────────────────────────────────────────────
+  dreamEstimate: () => invoke<DreamEstimate>("dream_estimate"),
+  dreamRun: () => invoke<number | null>("dream_run"),
+  dreamRunsList: (limit: number) => invoke<DreamRunRow[]>("dream_runs_list", { limit }),
+  dreamRunDetail: (runId: number) => invoke<DocSuggestion[]>("dream_run_detail", { runId }),
 };
 
 // Re-export types used in pages to avoid direct imports from "./types" in some files

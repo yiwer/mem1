@@ -163,3 +163,11 @@ export interface GraphData {
   built_at: number | null;
   stats: { documents: number; similar: number; same_topic: number } | null;
 }
+
+// ── Auto-dream ────────────────────────────────────────────────────────────
+export interface DreamEstimate { docs: number; est_tokens: number; est_cost: number | null }
+export interface DreamRunRow {
+  id: number; started_at: number; finished_at: number | null;
+  status: string; stats: string | null; cost: number | null;
+}
+export interface DocSuggestion { doc_id: number; title: string; tags: string[] }
