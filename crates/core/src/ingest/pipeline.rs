@@ -464,27 +464,22 @@ fn head_chars(s: &str, n: usize) -> String {
 }
 
 /// tag 阶段（FR-105）：LLM 建议 ≤5 个标签 → ai_suggest_tags（FR-104 唯一 AI 入口）。
-fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> {
-    use crate::llm::{router, ChatMessage, LlmTask};
-    let resolved = {
-        let settings = core.settings.lock().unwrap();
-        router::resolve(&settings, core.secrets.as_ref(), LlmTask::Tagging)?
-    };
-    // FR-104：AI 路径只能 INSERT（§5.4 形状约束）——不得清除任何既有行。
-    // ai/confirmed 是用户裁决产物、ai/rejected 是用户否决记录，重摄取一律保留；
-    // 新旧建议经 ai_suggest_tags 的 INSERT OR IGNORE 与 user 同名跳过规则自然合并。
+/// 用 LLM 为单文档补荐标签（resolve 后的版本，供 dream 批量复用——避免逐文档重复 resolve）。
+/// 只 INSERT ai/suggested（FR-104）；返回新增建议数。
+pub fn suggest_tags_with_resolved(
+    core: &crate::app::AppCore,
+    doc_id: i64,
+    text: &str,
+    resolved: &crate::llm::router::Resolved,
+) -> Result<usize> {
+    use crate::llm::ChatMessage;
     let prompt = format!(
         "从以下内容提取最多 5 个中文主题标签（每个 2~6 个字），只输出 JSON 字符串数组，\
 不要任何解释或代码块标记。\n\n内容：\n{}",
         head_chars(text, LLM_INPUT_CHARS)
     );
-    // 2048：推理模型（deepseek-v4-flash 等）非流式先产出 reasoning token，且推理量
-    // 随机波动很大——实测同一 3000 字输入两次推理为 82 / 465 token，512 会被偶发的
-    // 推理峰值占满导致正文截断（finish_reason=length）→ content 空。2048 给峰值留余量；
-    // 按实际 token 计费，正常请求仅产出 ~100 token，抬高上限近乎零成本。max_tokens 对
-    // 推理模型只是安全上限，真实产出由「≤5 个短标签」提示词 + 模型自然 stop 约束（验收实证）。
     let raw = core.llm.chat_once(
-        &resolved, "tagging",
+        resolved, "tagging",
         &[ChatMessage { role: "user".into(), content: prompt }],
         Some(2048),
     )?;
@@ -499,7 +494,22 @@ fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> 
         }
     })?;
     anyhow::ensure!(!names.is_empty(), "模型未给出任何标签");
-    crate::db::tags::ai_suggest_tags(&core.db, doc_id, &names)?;
+    let added = crate::db::tags::ai_suggest_tags(&core.db, doc_id, &names)?;
+    Ok(added)
+}
+
+/// 单文档打标（含 resolve）——ingest 用。
+pub fn suggest_tags_for_doc(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<usize> {
+    use crate::llm::{router, LlmTask};
+    let resolved = {
+        let settings = core.settings.lock().unwrap();
+        router::resolve(&settings, core.secrets.as_ref(), LlmTask::Tagging)?
+    };
+    suggest_tags_with_resolved(core, doc_id, text, &resolved)
+}
+
+fn stage_tag(core: &crate::app::AppCore, doc_id: i64, text: &str) -> Result<()> {
+    suggest_tags_for_doc(core, doc_id, text)?;
     Ok(())
 }
 
