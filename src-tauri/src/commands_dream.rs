@@ -1,5 +1,6 @@
 use crate::AppState;
-use mem1_core::dream::{self, estimate::DreamEstimate, report::{DocSuggestion, DreamRunRow}};
+use mem1_core::dream::summary::{self, Period, SummaryEstimate};
+use mem1_core::dream::{self, estimate::DreamEstimate, report::{DocSuggestion, DreamRunRow, SummaryRow}};
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
@@ -43,6 +44,39 @@ pub async fn dream_runs_list(state: State<'_, AppState>, limit: u32) -> CmdResul
 pub async fn dream_run_detail(state: State<'_, AppState>, run_id: i64) -> CmdResult<Vec<DocSuggestion>> {
     let core = state.core.clone();
     tauri::async_runtime::spawn_blocking(move || dream::report::run_detail(&core.db, run_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 周期回顾估费（窗口文档数 + token/费用预估，供确认弹窗）。
+#[tauri::command]
+pub async fn summary_estimate(state: State<'_, AppState>, period: Period) -> CmdResult<SummaryEstimate> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = core.settings.lock().unwrap().clone();
+        summary::estimate_summary(&core.db, period, &s)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// 入队周期回顾 run（已有活跃 → None）。label 为前端按本地时区算好的日期范围。
+#[tauri::command]
+pub async fn summary_run(state: State<'_, AppState>, period: Period, label: String) -> CmdResult<Option<i64>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || summary::enqueue_summary(&core.db, period, &label))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 周期回顾历史（最近 limit 条）。
+#[tauri::command]
+pub async fn summary_list(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<SummaryRow>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || mem1_core::dream::report::list_summaries(&core.db, limit))
         .await
         .map_err(err)?
         .map_err(err)
