@@ -87,18 +87,22 @@ pub fn rollback_run(core: &AppCore, run_id: i64) -> Result<RollbackOutcome> {
         }
         "entity" => {
             // 删此 run 仍 'suggested' 的实体提及与关系；confirmed/rejected 保留。
-            out.removed_entities = core.db.write(move |c| {
-                Ok(c.execute(
+            // 双表删除合一事务（原子，且与生产侧 entity::extract_doc 单事务范式一致）。
+            let (e, r) = core.db.write(move |c| {
+                let tx = c.transaction()?;
+                let e = tx.execute(
                     "DELETE FROM doc_entities WHERE run_id=?1 AND status='suggested'",
                     [run_id],
-                )?)
-            })?;
-            out.removed_relations = core.db.write(move |c| {
-                Ok(c.execute(
+                )?;
+                let r = tx.execute(
                     "DELETE FROM entity_relations WHERE run_id=?1 AND status='suggested'",
                     [run_id],
-                )?)
+                )?;
+                tx.commit()?;
+                Ok((e, r))
             })?;
+            out.removed_entities = e;
+            out.removed_relations = r;
         }
         _ => {} // 'graph' 等：dream 回滚不处理（图谱独立重建）
     }
