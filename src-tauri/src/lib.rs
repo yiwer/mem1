@@ -191,6 +191,7 @@ pub fn run() {
                 jobs.register("ingest", pipeline::ingest_handler(core.clone()));
                 jobs.register("reembed", reembed::reembed_handler(core.clone()));
                 jobs.register("graph_build", mem1_core::graph::build::graph_build_handler());
+                jobs.register("dream", mem1_core::dream::dream_handler(core.clone()));
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));

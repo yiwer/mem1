@@ -152,3 +152,10 @@ async fn run_dream_records_failed_when_tagging_unconfigured() {
     assert_eq!(stats.processed, 0);
     assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE status='failed'"), 1);
 }
+
+#[test]
+fn enqueue_dream_guards_reentry() {
+    let (_d, db) = open();
+    assert!(mem1_core::dream::enqueue_dream(&db).unwrap().is_some(), "首次入队");
+    assert!(mem1_core::dream::enqueue_dream(&db).unwrap().is_none(), "活跃任务在时不重复入队");
+}

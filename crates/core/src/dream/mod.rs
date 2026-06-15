@@ -4,9 +4,12 @@ pub mod estimate;
 
 use crate::app::AppCore;
 use crate::db::Db;
+use crate::jobs::runner::{Handler, JobCtx};
+use crate::jobs::Job;
 use crate::llm::{router, LlmTask};
 use crate::settings::Price;
 use anyhow::Result;
+use std::sync::Arc;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct DreamStats {
@@ -96,4 +99,26 @@ pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
     let status = if stats.aborted_at_cap { "partial" } else { "ok" };
     finalize(&core.db, run_id, status, stats_json, cost)?;
     Ok(stats)
+}
+
+/// dream job handler（kind = "dream"）：run_dream 需完整 core（llm/settings/secrets），故捕获 Arc<AppCore>。
+pub fn dream_handler(core: Arc<AppCore>) -> Handler {
+    Arc::new(move |_ctx: &JobCtx, _job: &Job| {
+        run_dream(&core)?;
+        Ok(())
+    })
+}
+
+/// 防重入队（同 reembed/graph_build 守卫）。返回 job id；已有活跃 dream 时返回 None。
+pub fn enqueue_dream(db: &Db) -> Result<Option<i64>> {
+    let active: i64 = db.read(|c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM jobs WHERE kind='dream' AND status IN ('queued','running')",
+            [], |r| r.get(0),
+        )?)
+    })?;
+    if active > 0 {
+        return Ok(None);
+    }
+    Ok(Some(crate::jobs::enqueue(db, "dream", &serde_json::json!({}))?))
 }
