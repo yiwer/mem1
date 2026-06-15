@@ -106,12 +106,6 @@ impl Period {
             Period::Month => 30,
         }
     }
-    fn zh(self) -> &'static str {
-        match self {
-            Period::Week => "周",
-            Period::Month => "月",
-        }
-    }
 }
 
 const PER_DOC_CHARS: usize = 200;
@@ -141,15 +135,6 @@ pub struct SummaryEstimate {
     pub docs: i64,
     pub est_tokens: i64,
     pub est_cost: Option<f64>,
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct SummaryStats {
-    pub docs: usize,
-    pub used: usize,
-    pub dropped: usize,
-    pub aborted_at_cap: bool,
-    pub doc_id: Option<i64>,
 }
 
 /// 窗口候选：有正文、uploaded_at>=since、且不是既有回顾文档（report_doc_id 反查排除，防递归），按 uploaded_at DESC。
@@ -506,6 +491,25 @@ Expected: FAIL（`run_summary` 未定义）
 
 - [ ] **Step 4: 实现 run_summary（含 Task 4 handler/enqueue 一并写入以保持 imports 全用）** — 追加到 `crates/core/src/dream/summary.rs`：
 ```rust
+// zh()（Task 2 未定义，因彼时无调用者；此处补上）+ SummaryStats（run 统计）。
+impl Period {
+    fn zh(self) -> &'static str {
+        match self {
+            Period::Week => "周",
+            Period::Month => "月",
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SummaryStats {
+    pub docs: usize,
+    pub used: usize,
+    pub dropped: usize,
+    pub aborted_at_cap: bool,
+    pub doc_id: Option<i64>,
+}
+
 /// 一次周期回顾 run：窗口内文档紧凑输入 → 单次 LLM roll-up → 落回顾文档 + 回填 report_doc_id + 入队 ingest。
 /// 同步上下文（JobRunner worker）调用；async 测试用 spawn_blocking 包裹。label 由前端按本地时区算好传入。
 pub fn run_summary(core: &AppCore, period: Period, label: &str) -> Result<SummaryStats> {
