@@ -252,6 +252,34 @@ fn enqueue_summary_guards_reentry() {
     );
 }
 
+#[test]
+fn list_summaries_only_runs_with_report_doc() {
+    use mem1_core::dream::report;
+    let (_d, db) = open();
+    // run #1：无 report_doc_id（不应出现）
+    db.write(|c| {
+        c.execute("INSERT INTO dream_runs(started_at,status) VALUES (0,'ok')", [])?;
+        Ok(())
+    })
+    .unwrap();
+    // run #2:有回顾文档
+    let doc = seed_at(&db, "周回顾 · 6月", Some("回顾正文"), 1000);
+    db.write(move |c| {
+        c.execute(
+            "INSERT INTO dream_runs(started_at,finished_at,status,cost_estimate,report_doc_id)
+             VALUES (0,10,'ok',0.5,?1)",
+            [doc],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let rows = report::list_summaries(&db, 50).unwrap();
+    assert_eq!(rows.len(), 1, "仅 report_doc_id 非空的 run");
+    assert_eq!(rows[0].doc_id, doc);
+    assert_eq!(rows[0].title, "周回顾 · 6月");
+    assert_eq!(rows[0].cost, Some(0.5));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn run_summary_drops_over_budget() {
     let (_d, core, _s) = summary_env("回顾", 5).await;

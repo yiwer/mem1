@@ -43,6 +43,42 @@ pub fn list_runs(db: &Db, limit: u32) -> Result<Vec<DreamRunRow>> {
     })
 }
 
+#[derive(Debug, Serialize)]
+pub struct SummaryRow {
+    pub run_id: i64,
+    pub doc_id: i64,
+    pub title: String,
+    pub created_at: i64,
+    pub status: String,
+    pub cost: Option<f64>,
+}
+
+/// 周期回顾历史：dream_runs 中 report_doc_id 非空者，关联回顾文档标题/时间。run_id 降序。
+pub fn list_summaries(db: &Db, limit: u32) -> Result<Vec<SummaryRow>> {
+    let limit = limit.min(200);
+    db.read(move |c| {
+        let mut s = c.prepare(
+            "SELECT r.id, d.id, d.title, d.created_at, r.status, r.cost_estimate
+             FROM dream_runs r JOIN documents d ON d.id = r.report_doc_id
+             WHERE r.report_doc_id IS NOT NULL
+             ORDER BY r.id DESC LIMIT ?1",
+        )?;
+        let rows = s
+            .query_map([limit], |r| {
+                Ok(SummaryRow {
+                    run_id: r.get(0)?,
+                    doc_id: r.get(1)?,
+                    title: r.get(2)?,
+                    created_at: r.get(3)?,
+                    status: r.get(4)?,
+                    cost: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
 /// 某 run 期间产生、仍待确认的新建议（created_at >= run.started_at 的 ai/suggested）。
 pub fn run_detail(db: &Db, run_id: i64) -> Result<Vec<DocSuggestion>> {
     db.read(move |c| {
