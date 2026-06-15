@@ -1,4 +1,5 @@
 use crate::AppState;
+use mem1_core::dream::rollback::{self, RollbackOutcome};
 use mem1_core::dream::summary::{self, Period, SummaryEstimate};
 use mem1_core::dream::{self, estimate::DreamEstimate, report::{DocSuggestion, DreamRunRow, SummaryRow}};
 use tauri::State;
@@ -101,6 +102,16 @@ pub async fn dream_cancel(state: State<'_, AppState>) -> CmdResult<()> {
     .await
     .map_err(err)?
     .map_err(err)
+}
+
+/// 撤销一条 run 的 AI 产出（打标删窗内 suggested / 摘要删回顾文档）。
+#[tauri::command]
+pub async fn dream_rollback(state: State<'_, AppState>, run_id: i64) -> CmdResult<RollbackOutcome> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || rollback::rollback_run(&core, run_id))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 /// 配置 dream 调度（auto_tag 每日打标开关；auto_summary 周期回顾 None/Week/Month）。
