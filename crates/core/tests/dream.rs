@@ -102,7 +102,11 @@ async fn run_dream_suggests_for_gap_docs_only_and_preserves_user_tags() {
     add_tag(&core.db, tagged, 9, "user", "confirmed");
     let before = user_tag_pairs(&core.db);
 
-    let stats = mem1_core::dream::run_dream(&core).unwrap();
+    let core2 = core.clone();
+    let stats = tokio::task::spawn_blocking(move || mem1_core::dream::run_dream(&core2))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stats.processed, 1, "只处理缺口文档");
     assert_eq!(stats.docs_with_suggestions, 1);
     assert!(stats.suggested >= 1);
@@ -123,7 +127,11 @@ async fn run_dream_aborts_at_cost_cap() {
         s.price_table.insert("m".into(), Price { prompt_per_1m: 1000.0, completion_per_1m: 0.0 });
         s.dream_cost_cap = 0.0;
     }
-    let stats = mem1_core::dream::run_dream(&core).unwrap();
+    let core2 = core.clone();
+    let stats = tokio::task::spawn_blocking(move || mem1_core::dream::run_dream(&core2))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(stats.aborted_at_cap, "应因超上限在边界中止");
     assert_eq!(stats.processed, 1, "第一篇后即停");
     assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE status='partial'"), 1);
@@ -136,7 +144,11 @@ async fn run_dream_records_failed_when_tagging_unconfigured() {
     let (core, _g) = AppCore::init(dir.path().join("data"),
         InitOptions { enable_logging: false, secrets: Some(secrets) }).unwrap();
     seed(&core.db, "d", Some("正文"));
-    let stats = mem1_core::dream::run_dream(&core).unwrap();
+    let core2 = core.clone();
+    let stats = tokio::task::spawn_blocking(move || mem1_core::dream::run_dream(&core2))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stats.processed, 0);
     assert_eq!(count(&core.db, "SELECT count(*) FROM dream_runs WHERE status='failed'"), 1);
 }

@@ -42,18 +42,9 @@ fn finalize(db: &Db, run_id: i64, status: &str, stats_json: String, cost: f64) -
 
 /// 一次 dream run：缺口文档批量补荐标签，成本护栏边界兜底，记录 dream_runs。
 ///
-/// 内部通过 scoped OS 线程运行阻塞 HTTP 调用（reqwest::blocking 不能在 Tokio async 上下文
-/// 直接执行），因此可安全地从 async 测试或 Tauri 命令层调用；在 job 线程中调用同样正常。
+/// 设计为在同步上下文（JobRunner worker 线程）中直接调用。
+/// 在 async 测试中需通过 `tokio::task::spawn_blocking` 包装后调用。
 pub fn run_dream(core: &AppCore) -> Result<DreamStats> {
-    // std::thread::scope 保证作用域线程在函数返回前 join，编译器接受 &AppCore 借用。
-    std::thread::scope(|s| {
-        s.spawn(|| run_dream_inner(core))
-            .join()
-            .map_err(|_| anyhow::anyhow!("run_dream 工作线程 panic"))?
-    })
-}
-
-fn run_dream_inner(core: &AppCore) -> Result<DreamStats> {
     let run_start = crate::jobs::now_ms();
     let run_id = core.db.write(move |c| {
         c.execute("INSERT INTO dream_runs(started_at, status) VALUES (?1, 'running')", [run_start])?;

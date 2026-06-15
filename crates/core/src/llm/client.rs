@@ -58,19 +58,6 @@ struct ChatMsgResp {
     content: String,
 }
 
-impl Drop for LlmClient {
-    /// reqwest::blocking::Client 内部持有一个迷你 Tokio runtime，在 async 上下文内 Drop
-    /// 会 panic（"Cannot drop a runtime in a context where blocking is not allowed"）。
-    /// 取出 Client 并在 OS 线程内 drop，保证无论调用方在 async/sync 上下文均不 panic。
-    fn drop(&mut self) {
-        if let Ok(mut g) = self.http.lock()
-            && let Some(client) = g.take()
-        {
-            let _ = std::thread::spawn(move || drop(client));
-        }
-    }
-}
-
 impl LlmClient {
     /// 构造 LlmClient。HTTP client 懒初始化（首次 send_with_retry 时在 blocking 线程内建立）。
     pub fn new(db: Db) -> Result<Self> {
@@ -78,8 +65,8 @@ impl LlmClient {
     }
 
     /// 取（或惰性构建）HTTP 客户端的廉价克隆（blocking::Client 内部是 Arc）。
-    /// 构建在**锁外**进行；若当前处于 async 上下文，通过 OS 线程代建，
-    /// 避免 reqwest::blocking::Client::build() 在 Tokio 异步上下文内 panic。
+    /// 构建在**锁外**进行：async 上下文误用导致的 panic 不会毒化 Mutex；
+    /// 锁仅覆盖读/写 Option 槽位，且对毒锁容忍（into_inner）。
     fn http(&self) -> Result<reqwest::blocking::Client, LlmError> {
         {
             let g = self.http.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,30 +74,18 @@ impl LlmClient {
                 return Ok(c.clone());
             }
         }
-        let built = Self::build_http_client()?;
+        let built = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            // 60s × 3 次重试 = 最坏 ~3 分钟占用一条 job 线程——M2 有意简化，
+            // M3 流式落地时按任务类型分化超时预算
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| LlmError::Network(format!("HTTP 客户端构建失败: {e}")))?;
         let mut g = self.http.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             *g = Some(built);
         }
         Ok(g.as_ref().expect("上一行已写入").clone())
-    }
-
-    /// reqwest::blocking::Client::build() 内部短暂启动一个迷你 Tokio runtime（握手用），
-    /// 在 Tokio async 上下文内直接调用会 panic。始终通过 OS 线程代建：
-    /// - async 上下文（dream 直接调用测试/Tauri 命令层）：在新线程构建，join 等结果，安全
-    /// - sync job 线程（production 常态）：同样走 spawn+join，只在首次调用有极小开销（<1ms）
-    fn build_http_client() -> Result<reqwest::blocking::Client, LlmError> {
-        std::thread::spawn(|| {
-            reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                // 60s × 3 次重试 = 最坏 ~3 分钟占用一条 job 线程——M2 有意简化，
-                // M3 流式落地时按任务类型分化超时预算
-                .timeout(std::time::Duration::from_secs(60))
-                .build()
-                .map_err(|e| LlmError::Network(format!("HTTP 客户端构建失败: {e}")))
-        })
-        .join()
-        .map_err(|_| LlmError::Network("HTTP 客户端构建线程 panic".into()))?
     }
 
     /// 批量向量化：分批 ≤ EMBED_BATCH，按 index 重排，**返回前 L2 归一化**
