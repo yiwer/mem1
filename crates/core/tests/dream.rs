@@ -159,3 +159,27 @@ fn enqueue_dream_guards_reentry() {
     assert!(mem1_core::dream::enqueue_dream(&db).unwrap().is_some(), "首次入队");
     assert!(mem1_core::dream::enqueue_dream(&db).unwrap().is_none(), "活跃任务在时不重复入队");
 }
+
+#[test]
+fn report_list_and_detail() {
+    use mem1_core::dream::report;
+    let (_d, db) = open();
+    db.write(|c| {
+        c.execute("INSERT INTO dream_runs(started_at,finished_at,status,stats,cost_estimate) VALUES (0,10,'ok','{}',1.5)", [])?;
+        c.execute("INSERT INTO dream_runs(started_at,status) VALUES (0,'running')", [])?;
+        Ok(())
+    }).unwrap();
+    let runs = report::list_runs(&db, 50).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].id, 2, "id 降序");
+    assert_eq!(runs[1].cost, Some(1.5));
+
+    let gap = seed(&db, "缺口", Some("正文"));
+    add_tag(&db, gap, 1, "ai", "suggested"); // created_at=0 >= run.started_at=0
+    let usr = seed(&db, "用户标注", Some("正文"));
+    add_tag(&db, usr, 2, "user", "confirmed");
+    let det = report::run_detail(&db, 1).unwrap();
+    assert_eq!(det.len(), 1, "仅有 ai/suggested 的文档出现");
+    assert_eq!(det[0].doc_id, gap);
+    assert!(det[0].tags.contains(&"1".to_string()));
+}

@@ -2411,7 +2411,6 @@ dependencies = [
  "mem1-mcp-server",
  "open",
  "rfd 0.17.2",
- "rusqlite",
  "serde",
  "serde_json",
  "tauri",
