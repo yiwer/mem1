@@ -194,6 +194,7 @@ pub fn run() {
                 jobs.register("graph_build", mem1_core::graph::build::graph_build_handler());
                 jobs.register("dream", mem1_core::dream::dream_handler(core.clone()));
                 jobs.register("dream_summary", mem1_core::dream::summary::summary_handler(core.clone()));
+                jobs.register("dedup", mem1_core::dream::dedup::dedup_handler());
                 jobs.set_observer(Arc::new(move |e| {
                     let _ = handle.emit("jobs:changed", e);
                 }));

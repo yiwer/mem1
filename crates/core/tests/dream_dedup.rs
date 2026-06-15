@@ -1,5 +1,6 @@
 use mem1_core::db::Db;
 use mem1_core::dream::dedup;
+use mem1_core::search::vector::{SqliteVecIndex, VectorIndex};
 use std::collections::HashMap;
 
 fn cents(pairs: &[(i64, Vec<f32>)]) -> HashMap<i64, Vec<f32>> {
@@ -49,4 +50,78 @@ fn duplicate_pairs_excludes_below_tau() {
         (2, vec![0.6, 0.8, 0.0, 0.0]),
     ]);
     assert!(dedup::duplicate_pairs(&m, dedup::DEDUP_TAU).is_empty());
+}
+
+fn seed_doc(db: &Db, title: &str) -> i64 {
+    let title = title.to_string();
+    db.write(move |c| {
+        c.execute(
+            "INSERT INTO documents(source,title,text,status,uploaded_at,created_at,updated_at)
+             VALUES ('upload',?1,'正文','ready',1000,1000,1000)",
+            [&title],
+        )?;
+        Ok(c.last_insert_rowid())
+    })
+    .unwrap()
+}
+/// 给文档造一个 chunk + 指定 4 维向量。
+fn embed_doc(db: &Db, vi: &SqliteVecIndex, doc: i64, v: Vec<f32>) {
+    let chunk: i64 = db
+        .write(move |c| {
+            c.execute(
+                "INSERT INTO chunks(doc_id,seq,text,fts_tokens,char_start,char_end) VALUES (?1,0,'t','t',0,1)",
+                [doc],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .unwrap();
+    vi.upsert_doc(doc, &[(chunk, v)]).unwrap();
+}
+
+#[test]
+fn run_dedup_suggests_near_duplicates_and_preserves_user_data() {
+    let (_d, db) = open();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "甲");
+    let b = seed_doc(&db, "乙");
+    let c = seed_doc(&db, "丙");
+    embed_doc(&db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]);
+    embed_doc(&db, &vi, c, vec![0.0, 0.0, 1.0, 0.0]);
+    let docs_before = count(&db, "SELECT count(*) FROM documents");
+    let tags_before = count(&db, "SELECT count(*) FROM doc_tags");
+
+    let stats = mem1_core::dream::dedup::run_dedup(&db).unwrap();
+    assert_eq!(stats.pairs, 1, "仅甲乙近重复");
+    assert_eq!(stats.new, 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM dedup_suggestions WHERE status='suggested'"), 1);
+    assert_eq!(count(&db, &format!("SELECT count(*) FROM dedup_suggestions WHERE doc_a={a} AND doc_b={b}")), 1, "canonical a<b");
+    assert_eq!(count(&db, "SELECT count(*) FROM dream_runs WHERE kind='dedup' AND status='ok'"), 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM documents"), docs_before, "FR-404: documents 零变化");
+    assert_eq!(count(&db, "SELECT count(*) FROM doc_tags"), tags_before, "FR-404: doc_tags 零变化");
+}
+
+#[test]
+fn run_dedup_insert_or_ignore_does_not_resurrect_dismissed() {
+    let (_d, db) = open();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "甲");
+    let b = seed_doc(&db, "乙");
+    embed_doc(&db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]);
+    mem1_core::dream::dedup::run_dedup(&db).unwrap();
+    db.write(|c| { c.execute("UPDATE dedup_suggestions SET status='dismissed'", [])?; Ok(()) }).unwrap();
+    let stats = mem1_core::dream::dedup::run_dedup(&db).unwrap();
+    assert_eq!(stats.new, 0, "已存在对不重复插入");
+    assert_eq!(count(&db, "SELECT count(*) FROM dedup_suggestions WHERE status='suggested'"), 0, "dismissed 不复活");
+    assert_eq!(count(&db, "SELECT count(*) FROM dedup_suggestions"), 1, "仍只一行");
+}
+
+#[test]
+fn enqueue_dedup_guards_reentry() {
+    let (_d, db) = open();
+    assert!(mem1_core::dream::dedup::enqueue_dedup(&db).unwrap().is_some());
+    assert!(mem1_core::dream::dedup::enqueue_dedup(&db).unwrap().is_none());
 }
