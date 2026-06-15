@@ -120,6 +120,17 @@ async fn run_entity_extracts_and_preserves_user_data() {
     let (_d, core, _s) = entity_env(SAMPLE).await;
     let d1 = seed_doc_text(&core.db, "甲", Some("正文"));
     let d2 = seed_doc_text(&core.db, "乙", Some("正文"));
+    // FR-404：种一条用户已确认标签，验证 run 后原样保留（强于"零新增 doc_tags"）
+    core.db
+        .write(move |c| {
+            c.execute("INSERT INTO tags(id,name,created_at) VALUES (1,'用户标签',0)", [])?;
+            c.execute(
+                "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at) VALUES (?1,1,'user','confirmed',0)",
+                [d1],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     let tags_before = count(&core.db, "SELECT count(*) FROM doc_tags");
 
     let core2 = core.clone();
@@ -145,8 +156,13 @@ async fn run_entity_extracts_and_preserves_user_data() {
         count(&core.db, "SELECT count(*) FROM dream_runs WHERE kind='entity' AND status='ok'"),
         1
     );
-    // FR-404：不触 doc_tags
+    // FR-404：不触 doc_tags —— 用户已确认行原样保留（行数不变 + 该行仍在）
     assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags"), tags_before);
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM doc_tags WHERE origin='user' AND status='confirmed'"),
+        1,
+        "用户已确认标签必须原样保留"
+    );
     let _ = (d1, d2);
 }
 
