@@ -32,6 +32,8 @@ pub struct SettingsOverview {
     pub embedding_dim: u32,
     pub task_models: TaskModels,
     pub providers: Vec<ProviderView>,
+    pub dream_auto_tag: bool,
+    pub dream_auto_summary: Option<mem1_core::dream::summary::Period>,
 }
 
 #[tauri::command]
@@ -59,6 +61,8 @@ pub async fn get_settings_overview(state: State<'_, AppState>) -> CmdResult<Sett
         embedding_dim: s.embedding_dim,
         task_models: s.task_models,
         providers,
+        dream_auto_tag: s.dream_auto_tag,
+        dream_auto_summary: s.dream_auto_summary,
     })
 }
 

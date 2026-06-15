@@ -65,6 +65,10 @@ pub struct Settings {
     /// Auto-dream 单次 run 费用上限（¥，套 price_table 估算口径，非账单）。默认宽松。
     #[serde(default = "default_dream_cost_cap")]
     pub dream_cost_cap: f64,
+    /// 自动打标调度：true=每日自动「立即整理」。默认 false（关）。
+    pub dream_auto_tag: bool,
+    /// 自动周期回顾调度：Some(Week)=每周 / Some(Month)=每月；None=关。默认 None。
+    pub dream_auto_summary: Option<crate::dream::summary::Period>,
 }
 
 /// 前向兼容契约（M2+）：本结构**没有** `#[serde(default)]`——给它新增字段时
@@ -93,6 +97,8 @@ impl Default for Settings {
             embedding_dim: 1024,
             price_table: default_price_table(),
             dream_cost_cap: default_dream_cost_cap(),
+            dream_auto_tag: false,
+            dream_auto_summary: None,
         }
     }
 }
@@ -285,6 +291,18 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded.task_models.embed.as_ref().unwrap().model, DASHSCOPE_EMBED_MODEL);
         assert_eq!(loaded.embedding_dim, 512);
+    }
+
+    #[test]
+    fn dream_schedule_defaults_off_and_backfills() {
+        assert!(!Settings::default().dream_auto_tag);
+        assert_eq!(Settings::default().dream_auto_summary, None);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        std::fs::write(&p, r#"{ "offline": false }"#).unwrap();
+        let s = Settings::load(&p).unwrap();
+        assert!(!s.dream_auto_tag);
+        assert_eq!(s.dream_auto_summary, None);
     }
 
     #[test]

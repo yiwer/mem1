@@ -81,3 +81,17 @@ pub async fn summary_list(state: State<'_, AppState>, limit: u32) -> CmdResult<V
         .map_err(err)?
         .map_err(err)
 }
+
+/// 配置 dream 调度（auto_tag 每日打标开关；auto_summary 周期回顾 None/Week/Month）。
+#[tauri::command]
+pub async fn set_dream_schedule(
+    state: State<'_, AppState>,
+    auto_tag: bool,
+    auto_summary: Option<Period>,
+) -> CmdResult<()> {
+    let core = state.core.clone();
+    let mut s = core.settings.lock().unwrap();
+    s.dream_auto_tag = auto_tag;
+    s.dream_auto_summary = auto_summary;
+    s.save(&core.data.settings_path()).map_err(err)
+}
