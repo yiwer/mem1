@@ -212,6 +212,57 @@ pub fn contradiction_handler(core: Arc<AppCore>) -> Handler {
     })
 }
 
+#[derive(Debug, Serialize)]
+pub struct ContradictionPair {
+    pub id: i64,
+    pub doc_a: i64,
+    pub title_a: String,
+    pub doc_b: i64,
+    pub title_b: String,
+    pub confidence: Option<f64>,
+    pub summary: Option<String>,
+}
+
+/// 待处理（suggested）的疑似矛盾对，关联两篇标题，按置信度降序。'none'/'dismissed' 不列。
+pub fn list_contradictions(db: &Db, limit: u32) -> Result<Vec<ContradictionPair>> {
+    let limit = limit.min(500);
+    db.read(move |c| {
+        let mut s = c.prepare(
+            "SELECT k.id, k.doc_a, da.title, k.doc_b, dbb.title, k.confidence, k.summary
+             FROM contradictions k
+             JOIN documents da ON da.id = k.doc_a
+             JOIN documents dbb ON dbb.id = k.doc_b
+             WHERE k.status='suggested'
+             ORDER BY k.confidence DESC, k.id LIMIT ?1",
+        )?;
+        let rows = s
+            .query_map([limit], |r| {
+                Ok(ContradictionPair {
+                    id: r.get(0)?,
+                    doc_a: r.get(1)?,
+                    title_a: r.get(2)?,
+                    doc_b: r.get(3)?,
+                    title_b: r.get(4)?,
+                    confidence: r.get(5)?,
+                    summary: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 「忽略」一对：suggested → dismissed。返回是否命中（幂等：非 suggested → false）。
+pub fn dismiss_contradiction(db: &Db, id: i64) -> Result<bool> {
+    db.write(move |c| {
+        let n = c.execute(
+            "UPDATE contradictions SET status='dismissed' WHERE id=?1 AND status='suggested'",
+            [id],
+        )?;
+        Ok(n > 0)
+    })
+}
+
 /// 防重入队（kind='contradiction'）。返回 job id；已有活跃时 None。
 pub fn enqueue_contradiction(db: &Db) -> Result<Option<i64>> {
     let active: i64 = db.read(|c| {

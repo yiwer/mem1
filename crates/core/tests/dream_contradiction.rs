@@ -244,3 +244,45 @@ fn enqueue_contradiction_guards_reentry() {
     assert!(mem1_core::dream::contradiction::enqueue_contradiction(&db).unwrap().is_some());
     assert!(mem1_core::dream::contradiction::enqueue_contradiction(&db).unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_and_dismiss_contradictions() {
+    let (_d, core, _s) = contra_env(r#"{"contradicts":true,"confidence":0.9,"summary":"甲乙对立"}"#).await;
+    let (a, b) = seed_similar_pair(&core);
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core2)).await.unwrap().unwrap();
+
+    let list = mem1_core::dream::contradiction::list_contradictions(&core.db, 50).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].doc_a, a);
+    assert_eq!(list[0].title_a, "甲");
+    assert_eq!(list[0].doc_b, b);
+    assert_eq!(list[0].title_b, "乙");
+    assert_eq!(list[0].summary.as_deref(), Some("甲乙对立"));
+    assert!(list[0].confidence.unwrap() >= 0.89); // confidence 为 Option<f64>（列可空）
+
+    let id = list[0].id;
+    assert!(mem1_core::dream::contradiction::dismiss_contradiction(&core.db, id).unwrap(), "首次 dismiss 命中");
+    assert!(!mem1_core::dream::contradiction::dismiss_contradiction(&core.db, id).unwrap(), "再 dismiss 幂等 false");
+    assert!(mem1_core::dream::contradiction::list_contradictions(&core.db, 50).unwrap().is_empty(), "dismissed 不再列出");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_excludes_none_rows() {
+    let (_d, core, _s) = contra_env(r#"{"contradicts":false,"confidence":0.1,"summary":""}"#).await;
+    seed_similar_pair(&core);
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core2)).await.unwrap().unwrap();
+    assert!(mem1_core::dream::contradiction::list_contradictions(&core.db, 50).unwrap().is_empty(), "none 永不出现在 list");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_doc_cascades_contradiction_rows() {
+    let (_d, core, _s) = contra_env(r#"{"contradicts":true,"confidence":0.9,"summary":"x"}"#).await;
+    let (a, _b) = seed_similar_pair(&core);
+    let core2 = core.clone();
+    tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core2)).await.unwrap().unwrap();
+    assert_eq!(count(&core.db, "SELECT count(*) FROM contradictions"), 1);
+    core.db.write(move |c| { c.execute("DELETE FROM documents WHERE id=?1", [a])?; Ok(()) }).unwrap();
+    assert_eq!(count(&core.db, "SELECT count(*) FROM contradictions"), 0, "删文档级联清 contradictions");
+}
