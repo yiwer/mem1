@@ -1,7 +1,10 @@
+use mem1_core::app::{AppCore, InitOptions};
 use mem1_core::db::Db;
 use mem1_core::dream::contradiction::{self, Verdict};
 use mem1_core::search::vector::{SqliteVecIndex, VectorIndex};
-use mem1_core::settings::{ModelBinding, Price, Settings};
+use mem1_core::secrets::MemorySecretStore;
+use mem1_core::settings::{ModelBinding, Price, ProviderConfig, Settings};
+use std::sync::Arc;
 
 fn open() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();
@@ -115,4 +118,129 @@ fn candidate_pairs_sorted_by_similarity_desc() {
     for w in pairs.windows(2) {
         assert!(w[0].2 >= w[1].2, "按相似度降序: {pairs:?}");
     }
+}
+
+/// chat 端点恒返回固定 Verdict JSON；Tagging 绑定指向 mock。（镜像 entity_env）
+async fn contra_env(content: &str) -> (tempfile::TempDir, Arc<AppCore>, wiremock::MockServer) {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let (core, _g) = AppCore::init(
+        dir.path().join("data"),
+        InitOptions { enable_logging: false, secrets: Some(secrets) },
+    )
+    .unwrap();
+    let server = wiremock::MockServer::start().await;
+    let body = serde_json::json!({
+        "choices": [{ "message": { "content": content } }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 0 }
+    });
+    wiremock::Mock::given(wiremock::matchers::path("/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.providers.push(ProviderConfig {
+            name: "mock".into(),
+            base_url: server.uri(),
+            model: "m".into(),
+            api_key_ref: "provider/mock".into(),
+            no_embedding: true,
+        });
+        s.task_models.tagging = Some(ModelBinding { provider: "mock".into(), model: "m".into() });
+    }
+    core.secrets.set("provider/mock", "k").unwrap();
+    (dir, core, server)
+}
+
+/// 在 core.db 上种两篇相似文档（构成一个候选对）。
+fn seed_similar_pair(core: &Arc<AppCore>) -> (i64, i64) {
+    let vi = SqliteVecIndex::new(core.db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&core.db, "甲");
+    let b = seed_doc(&core.db, "乙");
+    embed_doc(&core.db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&core.db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]);
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_contradiction_flags_and_preserves_user_data() {
+    let (_d, core, _s) =
+        contra_env(r#"{"contradicts":true,"confidence":0.9,"summary":"甲乙观点对立"}"#).await;
+    let (a, _b) = seed_similar_pair(&core);
+    // FR-404：种一条用户已确认标签，验证 run 后原样保留
+    core.db
+        .write(move |c| {
+            c.execute("INSERT INTO tags(id,name,created_at) VALUES (1,'用户标签',0)", [])?;
+            c.execute(
+                "INSERT INTO doc_tags(doc_id,tag_id,origin,status,created_at) VALUES (?1,1,'user','confirmed',0)",
+                [a],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let tags_before = count(&core.db, "SELECT count(*) FROM doc_tags");
+
+    let core2 = core.clone();
+    let stats =
+        tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core2))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stats.pairs_judged, 1);
+    assert_eq!(stats.found, 1);
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM contradictions WHERE status='suggested'"),
+        1
+    );
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM dream_runs WHERE kind='contradiction' AND status='ok'"),
+        1
+    );
+    // FR-404：doc_tags 不变、用户行保留
+    assert_eq!(count(&core.db, "SELECT count(*) FROM doc_tags"), tags_before);
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM doc_tags WHERE origin='user' AND status='confirmed'"),
+        1
+    );
+    // 已判对二次 run 不重判
+    let core3 = core.clone();
+    let s2 =
+        tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core3))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(s2.pairs_judged, 0, "已判对排除、不重判烧钱");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_contradiction_non_contradiction_stored_as_none() {
+    let (_d, core, _s) =
+        contra_env(r#"{"contradicts":false,"confidence":0.1,"summary":""}"#).await;
+    seed_similar_pair(&core);
+    let core2 = core.clone();
+    let stats =
+        tokio::task::spawn_blocking(move || mem1_core::dream::contradiction::run_contradiction(&core2))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stats.pairs_judged, 1);
+    assert_eq!(stats.found, 0);
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM contradictions WHERE status='none'"),
+        1,
+        "不矛盾落 none"
+    );
+    assert_eq!(
+        count(&core.db, "SELECT count(*) FROM contradictions WHERE status='suggested'"),
+        0
+    );
+}
+
+#[test]
+fn enqueue_contradiction_guards_reentry() {
+    let (_d, db) = open();
+    assert!(mem1_core::dream::contradiction::enqueue_contradiction(&db).unwrap().is_some());
+    assert!(mem1_core::dream::contradiction::enqueue_contradiction(&db).unwrap().is_none());
 }
