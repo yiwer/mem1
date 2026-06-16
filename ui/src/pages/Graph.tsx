@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forceCollide } from "d3-force";
 import { App as AntApp, Button, Card, Empty, Segmented, Slider, Space, Spin, Tag, Typography } from "antd";
 import ForceGraph2D from "react-force-graph-2d";
 import type { ForceGraphMethods, NodeObject } from "react-force-graph-2d";
@@ -27,6 +28,7 @@ function colorOf(tag: string | undefined): string {
 const LABEL_ZOOM = 1.5;   // globalScale ≥ 此值显示全部标签
 const HUB_TOP_N = 12;     // 默认常显标签的最高度数节点数
 const DIM_ALPHA = 0.15;   // 非 hover 焦点节点/边的淡化透明度
+const COLLIDE_PAD = 4;    // forceCollide 额外间距（px），防节点重叠
 
 // 节点半径：由 val(=degree) 推，收敛差异避免 hub 巨型团。
 const baseR = (val: number) => 4 + Math.sqrt(Math.max(1, val)) * 1.5;
@@ -121,6 +123,30 @@ export default function Graph() {
     for (const v of adjacency.get(hoverId) ?? []) s.add(v);
     return s;
   }, [hoverId, adjacency]);
+
+  // 力学调参 + 防重叠（数据变化后应用）。
+  useEffect(() => {
+    const fg = fgRef.current;
+    if (!fg) return;
+    const charge = fg.d3Force("charge");
+    if (charge) (charge as unknown as { strength: (s: number) => unknown }).strength(-130);
+    const link = fg.d3Force("link");
+    if (link) (link as unknown as { distance: (fn: (l: GLink) => number) => unknown }).distance((l) => 30 + (1 - l.weight) * 40);
+    fg.d3Force("collide", forceCollide<NodeObject<GNode>>((n) => baseR(n.val ?? 1) + COLLIDE_PAD) as never);
+    fg.d3ReheatSimulation();
+  }, [data]);
+
+  // 加载/数据变化后自动适配视图（每份数据只 fit 一次，避免打断用户平移）。
+  const fitted = useRef(false);
+  useEffect(() => {
+    fitted.current = false;
+  }, [q.data]);
+  const handleEngineStop = useCallback(() => {
+    if (!fitted.current) {
+      fgRef.current?.zoomToFit(400, 60);
+      fitted.current = true;
+    }
+  }, []);
 
   // 自绘节点：圆 + 条件标签（hub 或放大才显）。
   const drawNode = useCallback(
@@ -235,6 +261,7 @@ export default function Graph() {
               onNodeClick={(n: NodeObject<GNode>) => setSel(n as GNode)}
               onNodeHover={(n: NodeObject<GNode> | null) => setHoverId(n?.id ?? null)}
               cooldownTicks={100}
+              onEngineStop={handleEngineStop}
             />
           </Card>
           {sel && (
