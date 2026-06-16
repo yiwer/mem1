@@ -172,11 +172,16 @@ pub fn run_contradiction(core: &AppCore) -> Result<ContradictionStats> {
         let (Some(ta), Some(tb)) = (load_text(&core.db, a)?, load_text(&core.db, b)?) else {
             continue;
         };
-        if let Some(contradicts) = judge_pair(core, &resolved, run_id, a, b, &ta, &tb)? {
-            stats.pairs_judged += 1;
-            if contradicts {
-                stats.found += 1;
+        // 单对落库失败也只 warn 跳过（与 run_entity 一致），不让整个 run 中断、留悬挂 'running'。
+        match judge_pair(core, &resolved, run_id, a, b, &ta, &tb) {
+            Ok(Some(contradicts)) => {
+                stats.pairs_judged += 1;
+                if contradicts {
+                    stats.found += 1;
+                }
             }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(a, b, "矛盾判定落库失败（跳过）: {e:#}"),
         }
         if crate::dream::run_cost(&core.db, run_start, "contradiction", &price)? > cap {
             stats.aborted_at_cap = true;
