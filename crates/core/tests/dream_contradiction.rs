@@ -97,3 +97,22 @@ fn contradiction_estimate_counts_and_prices() {
     s2.task_models.tagging = Some(ModelBinding { provider: "p".into(), model: "未知".into() });
     assert_eq!(contradiction::contradiction_estimate(&db, &s2).unwrap().est_cost, None);
 }
+
+#[test]
+fn candidate_pairs_sorted_by_similarity_desc() {
+    // T3 的「配对上限优先判高价值对」依赖降序——此处锁住排序。
+    let (_d, db) = open();
+    let vi = SqliteVecIndex::new(db.clone());
+    vi.ensure_ready(4).unwrap();
+    let a = seed_doc(&db, "甲");
+    let b = seed_doc(&db, "乙");
+    let e = seed_doc(&db, "丁");
+    embed_doc(&db, &vi, a, vec![1.0, 0.0, 0.0, 0.0]);
+    embed_doc(&db, &vi, b, vec![0.99, 0.14, 0.0, 0.0]); // 甲乙≈0.99
+    embed_doc(&db, &vi, e, vec![0.9, 0.436, 0.0, 0.0]); // 甲丁≈0.9（均 ≥0.80，构成多对）
+    let pairs = contradiction::candidate_pairs(&db).unwrap();
+    assert!(pairs.len() >= 2, "应有多个候选对: {pairs:?}");
+    for w in pairs.windows(2) {
+        assert!(w[0].2 >= w[1].2, "按相似度降序: {pairs:?}");
+    }
+}
