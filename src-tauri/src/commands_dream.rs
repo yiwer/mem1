@@ -1,4 +1,5 @@
 use crate::AppState;
+use mem1_core::dream::contradiction::{self, ContradictionEstimate, ContradictionPair};
 use mem1_core::dream::dedup::{self, DedupPair};
 use mem1_core::dream::entity::{self, DocEntitySuggestion, EntityEstimate, RelationSuggestion};
 use mem1_core::dream::rollback::{self, RollbackOutcome};
@@ -218,6 +219,49 @@ pub async fn entity_resolve(state: State<'_, AppState>, doc_id: i64, entity_id: 
 pub async fn relation_resolve(state: State<'_, AppState>, rel_id: i64, accept: bool) -> CmdResult<bool> {
     let core = state.core.clone();
     tauri::async_runtime::spawn_blocking(move || entity::resolve_relation_suggestion(&core.db, rel_id, accept))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 矛盾检测估费。
+#[tauri::command]
+pub async fn contradiction_estimate(state: State<'_, AppState>) -> CmdResult<ContradictionEstimate> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = core.settings.lock().unwrap().clone();
+        contradiction::contradiction_estimate(&core.db, &s)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// 入队矛盾检测 run（已有活跃 → None）。
+#[tauri::command]
+pub async fn contradiction_run(state: State<'_, AppState>) -> CmdResult<Option<i64>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || contradiction::enqueue_contradiction(&core.db))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 待处理矛盾对。
+#[tauri::command]
+pub async fn contradiction_list(state: State<'_, AppState>, limit: u32) -> CmdResult<Vec<ContradictionPair>> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || contradiction::list_contradictions(&core.db, limit))
+        .await
+        .map_err(err)?
+        .map_err(err)
+}
+
+/// 忽略一对矛盾建议。
+#[tauri::command]
+pub async fn contradiction_dismiss(state: State<'_, AppState>, id: i64) -> CmdResult<bool> {
+    let core = state.core.clone();
+    tauri::async_runtime::spawn_blocking(move || contradiction::dismiss_contradiction(&core.db, id))
         .await
         .map_err(err)?
         .map_err(err)

@@ -266,6 +266,10 @@ pub fn run() {
             commands_dream::relation_list,
             commands_dream::entity_resolve,
             commands_dream::relation_resolve,
+            commands_dream::contradiction_estimate,
+            commands_dream::contradiction_run,
+            commands_dream::contradiction_list,
+            commands_dream::contradiction_dismiss,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
