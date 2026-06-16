@@ -161,6 +161,11 @@ export default function Graph() {
       ctx.arc(x, y, r, 0, 2 * Math.PI);
       ctx.fillStyle = node.color;
       ctx.fill();
+      if (sel?.id === node.id) {
+        ctx.lineWidth = 2.5 / globalScale;
+        ctx.strokeStyle = "#378ADD";
+        ctx.stroke();
+      }
       const show = (activeIds?.has(node.id) ?? false) || hubIds.has(node.id) || globalScale >= LABEL_ZOOM;
       if (show) {
         const fontPx = 12 / globalScale;
@@ -177,7 +182,7 @@ export default function Graph() {
       }
       ctx.restore();
     },
-    [hubIds, activeIds],
+    [hubIds, activeIds, sel],
   );
 
   // 命中区与圆等大（保证点击/hover）。
@@ -229,6 +234,29 @@ export default function Graph() {
             {q.data.stats ? `· ${q.data.stats.similar + q.data.stats.same_topic} 边` : ""}
           </Typography.Text>
         )}
+      </Space>
+
+      <Space size="middle" wrap>
+        <Space size={4}>
+          <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: "#bf5af2" }} />
+          <Typography.Text type="secondary">按首要标签着色</Typography.Text>
+        </Space>
+        <Space size={4}>
+          <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: "#9aa0a6" }} />
+          <Typography.Text type="secondary">未标注</Typography.Text>
+        </Space>
+        <Space size={4}>
+          <svg width="24" height="6" aria-hidden="true">
+            <line x1="0" y1="3" x2="24" y2="3" stroke="#8e8e93" strokeWidth="2" />
+          </svg>
+          <Typography.Text type="secondary">同主题边</Typography.Text>
+        </Space>
+        <Space size={4}>
+          <svg width="24" height="6" aria-hidden="true">
+            <line x1="0" y1="3" x2="24" y2="3" stroke="#c7c7cc" strokeWidth="2" strokeDasharray="4 3" />
+          </svg>
+          <Typography.Text type="secondary">相似边</Typography.Text>
+        </Space>
       </Space>
 
       {empty ? (
