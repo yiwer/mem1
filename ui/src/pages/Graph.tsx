@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { App as AntApp, Button, Card, Empty, Segmented, Slider, Space, Spin, Tag, Typography } from "antd";
 import ForceGraph2D from "react-force-graph-2d";
-import type { NodeObject } from "react-force-graph-2d";
+import type { ForceGraphMethods, NodeObject } from "react-force-graph-2d";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
@@ -22,6 +22,13 @@ function colorOf(tag: string | undefined): string {
   for (let i = 0; i < tag.length; i++) h = (h * 31 + tag.charCodeAt(i)) >>> 0;
   return PALETTE[h % PALETTE.length];
 }
+
+// 标签/布局常量。
+const LABEL_ZOOM = 1.5;   // globalScale ≥ 此值显示全部标签
+const HUB_TOP_N = 12;     // 默认常显标签的最高度数节点数
+
+// 节点半径：由 val(=degree) 推，收敛差异避免 hub 巨型团。
+const baseR = (val: number) => 4 + Math.sqrt(Math.max(1, val)) * 1.5;
 
 export default function Graph() {
   const { message } = AntApp.useApp();
@@ -69,6 +76,58 @@ export default function Graph() {
     return { nodes, links: linksMapped };
   }, [q.data, minWeight, view, sel]);
 
+  const fgRef = useRef<ForceGraphMethods<NodeObject<GNode>, NodeObject<GLink>> | undefined>(undefined);
+
+  // hub = 度数最高的前 N 个节点（标签常显）。平局按 id 稳定。
+  const hubIds = useMemo(() => {
+    const top = [...data.nodes]
+      .sort((a, b) => b.val - a.val || a.id - b.id)
+      .slice(0, HUB_TOP_N)
+      .map((n) => n.id);
+    return new Set(top);
+  }, [data.nodes]);
+
+  // 自绘节点：圆 + 条件标签（hub 或放大才显）。
+  const drawNode = useCallback(
+    (node: NodeObject<GNode>, ctx: CanvasRenderingContext2D, globalScale: number) => {
+      const x = node.x ?? 0;
+      const y = node.y ?? 0;
+      const r = baseR(node.val);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = node.color;
+      ctx.fill();
+      const show = hubIds.has(node.id) || globalScale >= LABEL_ZOOM;
+      if (show) {
+        const fontPx = 12 / globalScale;
+        ctx.font = `${fontPx}px sans-serif`;
+        const label = node.title.length > 18 ? `${node.title.slice(0, 17)}…` : node.title;
+        const tw = ctx.measureText(label).width;
+        const ty = y + r + fontPx * 0.4;
+        ctx.fillStyle = "rgba(255,255,255,0.78)";
+        ctx.fillRect(x - tw / 2 - 2 / globalScale, ty, tw + 4 / globalScale, fontPx * 1.25);
+        ctx.fillStyle = "#1d1d1f";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(label, x, ty + fontPx * 0.1);
+      }
+      ctx.restore();
+    },
+    [hubIds],
+  );
+
+  // 命中区与圆等大（保证点击/hover）。
+  const paintPointer = useCallback(
+    (node: NodeObject<GNode>, color: string, ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.arc(node.x ?? 0, node.y ?? 0, baseR(node.val), 0, 2 * Math.PI);
+      ctx.fillStyle = color;
+      ctx.fill();
+    },
+    [],
+  );
+
   const build = async () => {
     try {
       const id = await api.graphBuild();
@@ -115,11 +174,13 @@ export default function Graph() {
         <div style={{ display: "flex", gap: 12 }}>
           <Card styles={{ body: { padding: 0 } }} style={{ flex: 1, height: 560, overflow: "hidden" }}>
             <ForceGraph2D<GNode, GLink>
+              ref={fgRef}
               graphData={data}
               nodeId="id"
               nodeLabel="title"
-              nodeColor={(n) => n.color}
-              nodeVal={(n) => n.val}
+              nodeRelSize={4}
+              nodeCanvasObject={drawNode}
+              nodePointerAreaPaint={paintPointer}
               linkColor={(l) => (l.relation === "same_topic" ? "#8e8e93" : "#c7c7cc")}
               linkLineDash={(l) => (l.relation === "similar" ? [4, 4] : null)}
               linkWidth={(l) => Math.max(1, l.weight * 3)}
