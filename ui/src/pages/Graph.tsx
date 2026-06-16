@@ -26,9 +26,14 @@ function colorOf(tag: string | undefined): string {
 // 标签/布局常量。
 const LABEL_ZOOM = 1.5;   // globalScale ≥ 此值显示全部标签
 const HUB_TOP_N = 12;     // 默认常显标签的最高度数节点数
+const DIM_ALPHA = 0.15;   // 非 hover 焦点节点/边的淡化透明度
 
 // 节点半径：由 val(=degree) 推，收敛差异避免 hub 巨型团。
 const baseR = (val: number) => 4 + Math.sqrt(Math.max(1, val)) * 1.5;
+
+// react-force-graph 处理后 link.source/target 会从 number 变成节点对象；统一取 id。
+const lid = (e: unknown): number =>
+  typeof e === "object" && e !== null ? (e as GNode).id : (e as number);
 
 export default function Graph() {
   const { message } = AntApp.useApp();
@@ -87,6 +92,36 @@ export default function Graph() {
     return new Set(top);
   }, [data.nodes]);
 
+  const [hoverId, setHoverId] = useState<number | null>(null);
+
+  // 双向邻接表（由当前可见 links 构建）。
+  const adjacency = useMemo(() => {
+    const m = new Map<number, Set<number>>();
+    const add = (a: number, b: number) => {
+      let s = m.get(a);
+      if (!s) {
+        s = new Set();
+        m.set(a, s);
+      }
+      s.add(b);
+    };
+    for (const l of data.links) {
+      const a = lid(l.source);
+      const b = lid(l.target);
+      add(a, b);
+      add(b, a);
+    }
+    return m;
+  }, [data.links]);
+
+  // hover 聚焦集合：hover 节点 + 其直接邻居；无 hover 时 null（全亮）。
+  const activeIds = useMemo(() => {
+    if (hoverId == null) return null;
+    const s = new Set<number>([hoverId]);
+    for (const v of adjacency.get(hoverId) ?? []) s.add(v);
+    return s;
+  }, [hoverId, adjacency]);
+
   // 自绘节点：圆 + 条件标签（hub 或放大才显）。
   const drawNode = useCallback(
     (node: NodeObject<GNode>, ctx: CanvasRenderingContext2D, globalScale: number) => {
@@ -94,11 +129,13 @@ export default function Graph() {
       const y = node.y ?? 0;
       const r = baseR(node.val);
       ctx.save();
+      const dim = activeIds != null && !activeIds.has(node.id);
+      if (dim) ctx.globalAlpha = DIM_ALPHA;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, 2 * Math.PI);
       ctx.fillStyle = node.color;
       ctx.fill();
-      const show = hubIds.has(node.id) || globalScale >= LABEL_ZOOM;
+      const show = (activeIds?.has(node.id) ?? false) || hubIds.has(node.id) || globalScale >= LABEL_ZOOM;
       if (show) {
         const fontPx = 12 / globalScale;
         ctx.font = `${fontPx}px sans-serif`;
@@ -114,7 +151,7 @@ export default function Graph() {
       }
       ctx.restore();
     },
-    [hubIds],
+    [hubIds, activeIds],
   );
 
   // 命中区与圆等大（保证点击/hover）。
@@ -172,7 +209,11 @@ export default function Graph() {
         <Empty description={noEdges ? "还没有图谱——点「构建 / 重建图谱」生成" : "无匹配节点"} />
       ) : (
         <div style={{ display: "flex", gap: 12 }}>
-          <Card styles={{ body: { padding: 0 } }} style={{ flex: 1, height: 560, overflow: "hidden" }}>
+          <Card
+            styles={{ body: { padding: 0 } }}
+            style={{ flex: 1, height: 560, overflow: "hidden" }}
+            onMouseLeave={() => setHoverId(null)}
+          >
             <ForceGraph2D<GNode, GLink>
               ref={fgRef}
               graphData={data}
@@ -181,10 +222,18 @@ export default function Graph() {
               nodeRelSize={4}
               nodeCanvasObject={drawNode}
               nodePointerAreaPaint={paintPointer}
-              linkColor={(l) => (l.relation === "same_topic" ? "#8e8e93" : "#c7c7cc")}
+              linkColor={(l) => {
+                if (hoverId != null && lid(l.source) !== hoverId && lid(l.target) !== hoverId)
+                  return "rgba(150,150,150,0.08)";
+                return l.relation === "same_topic" ? "#8e8e93" : "#c7c7cc";
+              }}
               linkLineDash={(l) => (l.relation === "similar" ? [4, 4] : null)}
-              linkWidth={(l) => Math.max(1, l.weight * 3)}
+              linkWidth={(l) => {
+                const w = Math.max(1, l.weight * 3);
+                return hoverId != null && (lid(l.source) === hoverId || lid(l.target) === hoverId) ? w + 1.5 : w;
+              }}
               onNodeClick={(n: NodeObject<GNode>) => setSel(n as GNode)}
+              onNodeHover={(n: NodeObject<GNode> | null) => setHoverId(n?.id ?? null)}
               cooldownTicks={100}
             />
           </Card>
