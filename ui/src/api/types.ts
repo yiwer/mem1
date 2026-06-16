@@ -180,7 +180,7 @@ export interface SummaryRow {
   run_id: number; doc_id: number; title: string; created_at: number; status: string; cost: number | null;
 }
 
-export interface RollbackOutcome { removed_tags: number; removed_doc: boolean; removed_dedup: number; removed_entities: number; removed_relations: number }
+export interface RollbackOutcome { removed_tags: number; removed_doc: boolean; removed_dedup: number; removed_entities: number; removed_relations: number; removed_contradictions: number }
 
 export interface DedupPair { id: number; doc_a: number; title_a: string; doc_b: number; title_b: string; similarity: number }
 
@@ -188,3 +188,6 @@ export interface EntityEstimate { docs: number; est_tokens: number; est_cost: nu
 export interface EntitySug { entity_id: number; name: string; entity_type: string | null }
 export interface DocEntitySuggestion { doc_id: number; title: string; entities: EntitySug[] }
 export interface RelationSuggestion { id: number; src_name: string; dst_name: string; relation: string }
+
+export interface ContradictionEstimate { pairs: number; est_tokens: number; est_cost: number | null }
+export interface ContradictionPair { id: number; doc_a: number; title_a: string; doc_b: number; title_b: string; confidence: number | null; summary: string | null }

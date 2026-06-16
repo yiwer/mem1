@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
 import { api } from "../api/commands";
-import type { DedupPair, DocEntitySuggestion, DreamRunRow, EntitySug, Period, RelationSuggestion, SummaryEstimate, SummaryRow } from "../api/types";
+import type { ContradictionPair, DedupPair, DocEntitySuggestion, DreamRunRow, EntitySug, Period, RelationSuggestion, SummaryEstimate, SummaryRow } from "../api/types";
 
 const IN_TAURI = isTauri();
 
@@ -30,6 +30,7 @@ export default function Dream() {
   const [estimating, setEstimating] = useState(false);
   const [generating, setGenerating] = useState<Period | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [detecting, setDetecting] = useState(false);
 
   const runs = useQuery({
     queryKey: ["dream", "runs"],
@@ -59,6 +60,11 @@ export default function Dream() {
   const rels = useQuery({
     queryKey: ["dream", "relations"],
     queryFn: () => api.relationList(50),
+    enabled: IN_TAURI,
+  });
+  const contras = useQuery({
+    queryKey: ["dream", "contradictions"],
+    queryFn: () => api.contradictionList(50),
     enabled: IN_TAURI,
   });
 
@@ -126,6 +132,38 @@ export default function Dream() {
           message[id == null ? "info" : "success"](id == null ? "已有抽取任务进行中" : "已加入抽取队列");
         } catch (err) {
           message.error(`抽取失败：${String(err)}`);
+        }
+      },
+    });
+  };
+
+  const onDetect = async () => {
+    setDetecting(true);
+    let e;
+    try {
+      e = await api.contradictionEstimate();
+    } catch (err) {
+      message.error(`估算失败：${String(err)}`);
+      return;
+    } finally {
+      setDetecting(false);
+    }
+    if (e.pairs === 0) {
+      message.info("没有待检测的新文档对");
+      return;
+    }
+    const costText = e.est_cost == null ? "费用未知（模型无定价）" : `~¥${e.est_cost.toFixed(4)}`;
+    modal.confirm({
+      title: "检测矛盾",
+      content: `将判定 ${e.pairs} 对文档，预计 ~${e.est_tokens} tokens，${costText}。`,
+      okText: "开始",
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          const id = await api.contradictionRun();
+          message[id == null ? "info" : "success"](id == null ? "已有检测任务进行中" : "已加入检测队列");
+        } catch (err) {
+          message.error(`检测失败：${String(err)}`);
         }
       },
     });
@@ -208,7 +246,7 @@ export default function Dream() {
                     try {
                       const o = await api.dreamRollback(r.id);
                       void message.success(
-                        `已撤销（移除 ${o.removed_tags} 个标签建议${o.removed_doc ? " + 回顾文档" : ""}${o.removed_dedup ? ` + ${o.removed_dedup} 个重复建议` : ""}${o.removed_entities ? ` + ${o.removed_entities} 实体` : ""}${o.removed_relations ? ` + ${o.removed_relations} 关系` : ""}）`,
+                        `已撤销（移除 ${o.removed_tags} 个标签建议${o.removed_doc ? " + 回顾文档" : ""}${o.removed_dedup ? ` + ${o.removed_dedup} 个重复建议` : ""}${o.removed_entities ? ` + ${o.removed_entities} 实体` : ""}${o.removed_relations ? ` + ${o.removed_relations} 关系` : ""}${o.removed_contradictions ? ` + ${o.removed_contradictions} 矛盾` : ""}）`,
                       );
                     } catch (e) {
                       void message.error(`撤销失败：${String(e)}`);
@@ -333,6 +371,42 @@ export default function Dream() {
                   catch (e) { message.error(`忽略失败：${String(e)}`); }
                   finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
                 }}>忽略</Button>
+              </Space>
+            ))}
+          </Space>
+        )}
+      </Card>
+
+      <Card
+        title="矛盾"
+        size="small"
+        extra={<Button onClick={onDetect} loading={detecting}>检测矛盾</Button>}
+      >
+        <Typography.Paragraph type="secondary">
+          找知识库里相互矛盾的观点（仅建议，逐对判定较贵）
+        </Typography.Paragraph>
+        {(contras.data?.length ?? 0) === 0 ? (
+          <Empty description="没有检测到矛盾" />
+        ) : (
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            {contras.data!.map((p: ContradictionPair) => (
+              <Space key={p.id} orientation="vertical" style={{ width: "100%" }}>
+                <Space wrap>
+                  <Button type="link" onClick={() => nav(`/doc/${p.doc_a}`)}>{p.title_a}</Button>
+                  <span>⚡</span>
+                  <Button type="link" onClick={() => nav(`/doc/${p.doc_b}`)}>{p.title_b}</Button>
+                  {p.confidence != null && (
+                    <Typography.Text type="secondary">{Math.round(p.confidence * 100)}%</Typography.Text>
+                  )}
+                  <Button size="small" onClick={async () => {
+                    try { await api.contradictionDismiss(p.id); message.success("已忽略"); }
+                    catch (e) { message.error(`忽略失败：${String(e)}`); }
+                    finally { void qc.invalidateQueries({ queryKey: ["dream"] }); }
+                  }}>忽略</Button>
+                </Space>
+                {p.summary && (
+                  <Typography.Text type="secondary" style={{ paddingLeft: 8 }}>{p.summary}</Typography.Text>
+                )}
               </Space>
             ))}
           </Space>

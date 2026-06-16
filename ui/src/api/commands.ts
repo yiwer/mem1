@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
-  ConnectivityReport, DateDim, DeleteOutcome, DedupPair, DocDetail, DocFilters, DocPage, DocSuggestion,
+  ConnectivityReport, ContradictionEstimate, ContradictionPair, DateDim, DeleteOutcome, DedupPair, DocDetail, DocFilters, DocPage, DocSuggestion,
   DocEntitySuggestion, DreamEstimate, DreamRunRow, EntityEstimate, GraphData,
   IngestJobRow, McpOverview, ModelBinding, OfflineToggleResult, Period, PrivacyRow, QaEvent,
   ReembedEstimate, RelationSuggestion, RollbackOutcome, SearchFilters, SearchMode, SearchOutput, SettingsOverview,
@@ -80,6 +80,12 @@ export const api = {
   dedupRun: () => invoke<number | null>("dedup_run"),
   dedupList: (limit: number) => invoke<DedupPair[]>("dedup_list", { limit }),
   dedupDismiss: (id: number) => invoke<boolean>("dedup_dismiss", { id }),
+
+  // ── Auto-dream SP-4c contradiction commands ──────────────────────────────
+  contradictionEstimate: () => invoke<ContradictionEstimate>("contradiction_estimate"),
+  contradictionRun: () => invoke<number | null>("contradiction_run"),
+  contradictionList: (limit: number) => invoke<ContradictionPair[]>("contradiction_list", { limit }),
+  contradictionDismiss: (id: number) => invoke<boolean>("contradiction_dismiss", { id }),
 
   // ── Auto-dream SP-4b entity commands ─────────────────────────────────────
   entityEstimate: () => invoke<EntityEstimate>("entity_estimate"),
