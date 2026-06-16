@@ -13,6 +13,7 @@ pub struct RollbackOutcome {
     pub removed_dedup: usize,
     pub removed_entities: usize,
     pub removed_relations: usize,
+    pub removed_contradictions: usize,
 }
 
 struct RunRow {
@@ -103,6 +104,22 @@ pub fn rollback_run(core: &AppCore, run_id: i64) -> Result<RollbackOutcome> {
             })?;
             out.removed_entities = e;
             out.removed_relations = r;
+        }
+        "contradiction" => {
+            // 删此 run 的 suggested + none（run 产物），保留用户已 dismissed；只计 suggested 为 removed 数。
+            out.removed_contradictions = core.db.write(move |c| {
+                let tx = c.transaction()?;
+                let s = tx.execute(
+                    "DELETE FROM contradictions WHERE run_id=?1 AND status='suggested'",
+                    [run_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM contradictions WHERE run_id=?1 AND status='none'",
+                    [run_id],
+                )?;
+                tx.commit()?;
+                Ok(s)
+            })?;
         }
         _ => {} // 'graph' 等：dream 回滚不处理（图谱独立重建）
     }

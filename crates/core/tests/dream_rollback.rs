@@ -209,3 +209,27 @@ async fn rollback_entity_removes_suggested_keeps_confirmed() {
     assert_eq!(count(&core.db, "SELECT count(*) FROM doc_entities WHERE status='suggested'"), 0);
     assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_contradiction_removes_run_rows_keeps_dismissed() {
+    let (_d, core, _s) = tag_env(r#"["x"]"#).await;
+    let d1 = seed_at(&core.db, "甲", Some("t"), 1000);
+    let d2 = seed_at(&core.db, "乙", Some("t"), 1000);
+    let d3 = seed_at(&core.db, "丙", Some("t"), 1000);
+    let run = seed_run_full(&core.db, "contradiction", 100, 200, None);
+    core.db.write(move |c| {
+        // 本 run：一 suggested、一 none；另有一条用户已 dismissed（同 run）应保留
+        c.execute("INSERT INTO contradictions(doc_a,doc_b,status,run_id,created_at) VALUES (?1,?2,'suggested',?3,0)", rusqlite::params![d1, d2, run])?;
+        c.execute("INSERT INTO contradictions(doc_a,doc_b,status,run_id,created_at) VALUES (?1,?2,'none',?3,0)", rusqlite::params![d1, d3, run])?;
+        c.execute("INSERT INTO contradictions(doc_a,doc_b,status,run_id,created_at) VALUES (?1,?2,'dismissed',?3,0)", rusqlite::params![d2, d3, run])?;
+        Ok(())
+    }).unwrap();
+
+    let core2 = core.clone();
+    let out = tokio::task::spawn_blocking(move || mem1_core::dream::rollback::rollback_run(&core2, run)).await.unwrap().unwrap();
+    assert_eq!(out.removed_contradictions, 1, "只计 suggested 删除数");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM contradictions WHERE status='suggested'"), 0);
+    assert_eq!(count(&core.db, "SELECT count(*) FROM contradictions WHERE status='none'"), 0, "none 也删");
+    assert_eq!(count(&core.db, "SELECT count(*) FROM contradictions WHERE status='dismissed'"), 1, "dismissed 保留");
+    assert_eq!(count(&core.db, &format!("SELECT count(*) FROM dream_runs WHERE id={run} AND status='rolled_back'")), 1);
+}
