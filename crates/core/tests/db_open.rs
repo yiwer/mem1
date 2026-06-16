@@ -20,7 +20,7 @@ fn open_creates_db_with_pragmas_and_migrations() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 
     // meta 表存在且可写
     conn.execute(
@@ -39,5 +39,5 @@ fn reopen_is_idempotent() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
